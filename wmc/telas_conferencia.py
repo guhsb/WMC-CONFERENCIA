@@ -739,11 +739,13 @@ class TelaLeitura(QWidget):
         linha_d = QHBoxLayout()
         # cliente do pedido (opção "Cliente" em Configurações) — PRIMEIRO da linha (pedido do usuário)
         self.box_cliente = QWidget()
-        cc_ = QVBoxLayout(self.box_cliente); cc_.setContentsMargins(0, 0, 36, 0); cc_.setSpacing(0)
-        self.lb_cliente = QLabel(); self.lb_cliente.setObjectName("destaque"); self.lb_cliente.setWordWrap(True)
+        cc_ = QVBoxLayout(self.box_cliente); cc_.setContentsMargins(0, 0, 20, 0); cc_.setSpacing(0)
+        self.lb_cliente = QLabel(); self.lb_cliente.setObjectName("destaque")
+        # 1 linha só (com 2 linhas a faixa ficava alta e o nome cortado no notebook); nome inteiro no tooltip
+        self.lb_cliente.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.lb_cidade = QLabel(); self.lb_cidade.setObjectName("texto2")
         cc_.addWidget(rotulo("Cliente")); cc_.addWidget(self.lb_cliente); cc_.addWidget(self.lb_cidade)
-        self.box_cliente.setMinimumWidth(240); self.box_cliente.setMaximumWidth(500)
+        self.box_cliente.setMinimumWidth(170); self.box_cliente.setMaximumWidth(500)
         self.box_cliente.hide()
         linha_d.addWidget(self.box_cliente)
         # início e tempo da conferência (pedido do usuário, 18/11/2026)
@@ -752,22 +754,25 @@ class TelaLeitura(QWidget):
         self.inicio = None
         # total do dia do conferente, ao vivo (pedidos finalizados + este) — pedido do usuário, 25/11/2026
         self.lb_hoje = QLabel("—"); self.lb_hoje.setObjectName("grande")
-        self.lb_hoje.setToolTip("Pedidos finalizados hoje e tempo bipando hoje (contando este pedido)")
+        self.lb_hoje.setToolTip("Tempo bipando hoje (contando este pedido) e pedidos já finalizados hoje")
+        self.lb_hoje_ped = QLabel(); self.lb_hoje_ped.setObjectName("subtitulo")
         self._hoje_base = (0, 0)     # (pedidos finalizados hoje, segundos) ao abrir a conferência
         self._timer_tempo = QTimer(self)
         self._timer_tempo.timeout.connect(self._atualizar_tempo)
         for rot, val in ((self.lb_rot_nro, self.lb_nro), (rotulo("Nº Conferência"), self.lb_conf),
                          (rotulo("Início"), self.lb_inicio), (rotulo("Tempo"), self.lb_tempo),
-                         (rotulo("Hoje: pedidos · bipando"), self.lb_hoje)):
+                         (rotulo("Bipando hoje"), self.lb_hoje)):
             col = QVBoxLayout(); col.setSpacing(0); col.addWidget(rot); col.addWidget(val)
-            linha_d.addLayout(col); linha_d.addSpacing(36)
+            if val is self.lb_hoje:
+                col.addWidget(self.lb_hoje_ped)
+            linha_d.addLayout(col); linha_d.addSpacing(22)
         linha_d.addStretch()
         col = QVBoxLayout(); col.setSpacing(4)
         col.addWidget(rotulo("Ordenar Por")); col.addWidget(self.ordenar)
         linha_d.addLayout(col)
         col = QVBoxLayout(); col.setSpacing(4)
         col.addWidget(rotulo("Pesquisa")); col.addWidget(self.pesquisa)
-        self.pesquisa.setMinimumWidth(260)
+        self.pesquisa.setMinimumWidth(190)
         linha_d.addLayout(col)
         ld.addLayout(linha_d)
 
@@ -814,6 +819,10 @@ class TelaLeitura(QWidget):
         ll_.addWidget(self.card_ult)
         ll_.addWidget(cc, 1)
         ll_.addWidget(cps, 1)
+        # tela pequena (notebook 1280x720, 25/11/2026): as listas podem encolher bem, para a tela de
+        # leitura caber inteira sem rolar nem encavalar (crescem normalmente quando há espaço)
+        for lista, minimo in ((self.lista_certos, 28), (self.lista_passou, 28), (self.lista_produtos, 80)):
+            lista.setMinimumHeight(minimo)
 
         meio = QHBoxLayout(); meio.setSpacing(8)
         meio.addWidget(cp, 5); meio.addWidget(lado, 4)
@@ -831,8 +840,8 @@ class TelaLeitura(QWidget):
         lr.addWidget(atalhos)
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 6, 12, 8)
-        lay.setSpacing(8)
+        lay.setContentsMargins(12, 4, 12, 6)
+        lay.setSpacing(6)
         lay.addLayout(cab)
         lay.addWidget(cd)
         lay.addLayout(meio, 1)
@@ -924,6 +933,7 @@ class TelaLeitura(QWidget):
                 return   # já trocou de pedido
             cod, nome = d.get("codcliente", ""), d.get("cliente", "")
             self.lb_cliente.setText(" - ".join(x for x in (cod, nome) if x) or "Cliente não informado")
+            self.lb_cliente.setToolTip(self.lb_cliente.text())
             pedido.nome_cliente = nome or cod
             cidade = " / ".join(x for x in (d.get("cidade", ""), d.get("uf", "")) if x)
             self.lb_cidade.setText(cidade)
@@ -942,7 +952,8 @@ class TelaLeitura(QWidget):
             meia_noite = dt.datetime.combine(momento.date(), dt.time())
             este = (momento - max(self.inicio, meia_noite)).total_seconds()   # só a parte de hoje
             n, seg = self._hoje_base
-            self.lb_hoje.setText(f"{n} · {fmt_duracao(seg + este)}")
+            self.lb_hoje.setText(fmt_duracao(seg + este))
+            self.lb_hoje_ped.setText(f"{n} pedido{'' if n == 1 else 's'} finalizado{'' if n == 1 else 's'}")
 
     def fechar(self):
         self._ativa.clear()

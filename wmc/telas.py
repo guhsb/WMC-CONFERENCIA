@@ -8,8 +8,8 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtPrintSupport import QPrinterInfo
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu,
-    QMessageBox, QPushButton, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QMainWindow, QMenu,
+    QMessageBox, QPushButton, QScrollArea, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from . import VERSAO
@@ -248,9 +248,18 @@ class TelaConfiguracoes(QWidget):
         lc.addWidget(c1); lc.addWidget(c2); lc.addWidget(c3)
         lc.addLayout(rod)
         lc.addStretch()
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(24, 16, 24, 24)
-        lay.addStretch(); lay.addWidget(conteudo, 10); lay.addStretch()
+        miolo = QWidget()
+        lm = QHBoxLayout(miolo)
+        lm.setContentsMargins(24, 16, 24, 24)
+        lm.addStretch(); lm.addWidget(conteudo, 10); lm.addStretch()
+        rolagem = QScrollArea()
+        rolagem.setWidgetResizable(True)
+        rolagem.setFrameShape(QFrame.NoFrame)
+        rolagem.setWidget(miolo)
+        miolo.setObjectName("fundoRolagem")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(rolagem)
 
         self.url.textChanged.connect(self._mostrar_url_final)
         self.btn_status.clicked.connect(self.verificar_status)
@@ -422,6 +431,24 @@ class BarraTopo(QFrame):
 
 
 # ---------------------------------------------------------------- Janela principal
+class PilhaTelas(QStackedWidget):
+    """Pilha de telas cujo tamanho mínimo é o da tela ABERTA (o QStackedWidget normal usa o da maior
+    tela; em notebook isso fazia a leitura rolar/encavalar por causa das Configurações e Entradas)."""
+
+    def __init__(self):
+        super().__init__()
+        self.layout().setSizeConstraint(QLayout.SetNoConstraint)
+        self.currentChanged.connect(lambda _i: self.updateGeometry())
+
+    def minimumSizeHint(self):
+        w = self.currentWidget()
+        return w.minimumSizeHint().expandedTo(w.minimumSize()) if w else super().minimumSizeHint()
+
+    def sizeHint(self):
+        w = self.currentWidget()
+        return w.sizeHint() if w else super().sizeHint()
+
+
 class JanelaPrincipal(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -441,7 +468,7 @@ class JanelaPrincipal(QMainWindow):
         self.area = QWidget()
         la = QVBoxLayout(self.area); la.setContentsMargins(0, 0, 0, 0); la.setSpacing(0)
         self.topo = BarraTopo()
-        self.pilha = QStackedWidget()
+        self.pilha = PilhaTelas()        # tamanho mínimo = o da tela aberta (notebook, 25/11/2026)
         la.addWidget(self.topo); la.addWidget(self.pilha, 1)
         self.raiz.addWidget(self.area)
 

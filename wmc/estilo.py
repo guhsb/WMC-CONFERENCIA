@@ -44,6 +44,7 @@ def gerar_estilo(tema: str) -> str:
 QWidget {{ font-size: 10pt; color: {c['tx']}; }}
 QMainWindow, QStackedWidget > QWidget, QDialog, QMessageBox, QInputDialog {{ background: {c['bg']}; }}
 QLabel {{ background: transparent; }}
+QScrollArea, QWidget#fundoRolagem {{ background: {c['bg']}; border: none; }}
 
 QFrame#card {{ background: {c['sf']}; border: 1px solid {c['ln']}; border-radius: 12px; }}
 QFrame#card[estado="ok"] {{ background: {c['verde']}; border: 2px solid {c['ok_tx']}; }}
