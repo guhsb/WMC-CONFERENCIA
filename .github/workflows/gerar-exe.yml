@@ -1,0 +1,72 @@
+name: Gerar EXE
+
+# Todo push na main: se a VERSAO de wmc/__init__.py ainda não tem Release (tag v + versão), gera o
+# "WMC Conferencia.exe" no Windows do GitHub e publica a Release. Os PCs se atualizam sozinhos
+# (wmc/atualizador.py). Push sem subir a versão = nada é publicado.
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Versão (wmc/__init__.py)
+        id: ver
+        shell: bash
+        run: |
+          VER=$(sed -n 's/^VERSAO = "\([0-9.]*\)".*/\1/p' wmc/__init__.py)
+          if [ -z "$VER" ]; then echo "::error::Não achei VERSAO em wmc/__init__.py"; exit 1; fi
+          echo "versao=$VER" >> "$GITHUB_OUTPUT"
+          if gh release view "v$VER" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "A versão $VER já foi publicada. Para publicar, suba a versão (Gerar EXE.bat › S)."
+            echo "publicar=nao" >> "$GITHUB_OUTPUT"
+          else
+            echo "publicar=sim" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - uses: actions/setup-python@v5
+        if: steps.ver.outputs.publicar == 'sim'
+        with:
+          python-version: '3.12'
+
+      - name: Bibliotecas
+        if: steps.ver.outputs.publicar == 'sim'
+        run: python -m pip install PySide6==6.12.0 requests==2.34.2 keyring==25.7.0 pyinstaller==6.22.3
+
+      - name: Montar o EXE
+        if: steps.ver.outputs.publicar == 'sim'
+        run: >
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name "WMC Conferencia"
+          --icon "wmc\assets\icone.ico" --add-data "wmc\assets;assets"
+          --hidden-import keyring.backends.Windows --exclude-module tkinter
+          --distpath dist main.py
+
+      - name: Conferir
+        if: steps.ver.outputs.publicar == 'sim'
+        shell: bash
+        run: |
+          ls -la dist
+          test -s "dist/WMC Conferencia.exe"
+          cp "dist/WMC Conferencia.exe" "WMC-Conferencia.exe"
+
+      - name: Publicar em Releases
+        if: steps.ver.outputs.publicar == 'sim'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.versao }}
+          name: WMC Conferência ${{ steps.ver.outputs.versao }}
+          body: |
+            WMC-Conferencia.exe — os PCs da conferência baixam esta versão sozinhos (ao abrir o programa e a cada 6 h).
+            Primeira instalação num PC: baixar o arquivo e copiar para C:\Program Files\WMC Conferencia (ou usar o INSTALAR.bat do quiosque).
+          files: WMC-Conferencia.exe
+          make_latest: true

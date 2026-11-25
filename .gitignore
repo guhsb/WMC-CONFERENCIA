@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+dist/
+build/
+*.spec
+*.exe
+*.exe.novo
+*.exe.old
+# análises do APK da WMC e especificação interna: ficam só no PC
+docs/
+ESPECIFICACAO.md

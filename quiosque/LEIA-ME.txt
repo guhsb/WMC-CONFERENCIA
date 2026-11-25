@@ -1,0 +1,49 @@
+WMC CONFERÊNCIA — MODO QUIOSQUE
+================================
+
+O que faz: o PC liga, entra sozinho num usuário "Conferencia WMC" e abre o
+WMC Conferência. No menu Iniciar ficam só 3 programas:
+  - WMC Conferência (abre sozinho)
+  - App Freedom
+  - WMC (o sistema)
+Na barra de tarefas ficam Wi-Fi, volume e hora. Não dá para abrir área de
+trabalho, pastas, navegador nem outros programas.
+
+Funciona em: Windows 10 (1809 ou mais novo) e Windows 11 (22H2 ou mais novo),
+edição Pro, Enterprise ou Education. NÃO funciona no Windows Home — o
+instalador avisa e não mexe em nada.
+
+ANTES DE INSTALAR (em cada PC)
+- Saiba a senha de um usuário ADMINISTRADOR do PC (é com ele que se sai do
+  quiosque para manutenção).
+- O WMC e o App Freedom já devem estar instalados e funcionando no PC
+  (o instalador acha os dois sozinho). Se quiser, coloque o Freedom.exe nesta
+  pasta.
+- Instale a impressora de etiqueta no Windows antes.
+
+INSTALAR
+1. Copie esta pasta inteira para o PC (com o "WMC Conferencia.exe" dentro).
+2. Clique duas vezes em INSTALAR.bat e aceite a pergunta de administrador.
+3. Na parte do WMC, ele mostra os atalhos que achou: digite o número do certo
+   (ou P para escolher o arquivo do programa).
+4. Espere aparecer "PRONTO!" e reinicie o PC.
+5. Na primeira vez, entre/configure em cada programa (login, servidor,
+   impressora). O usuário do quiosque é novo, então começa sem configuração.
+
+SAIR DO QUIOSQUE PARA MANUTENÇÃO
+- Ctrl+Alt+Del > Sair. Na tela de login, escolha o seu usuário.
+
+ATUALIZAR
+- App Freedom: se atualiza sozinho, como sempre.
+- WMC Conferência: coloque o .exe novo nesta pasta e rode INSTALAR.bat de novo
+  (com o usuário administrador).
+
+DESFAZER
+- Entre com o usuário administrador e rode DESFAZER.bat. Reinicie o PC.
+
+DETALHE TÉCNICO
+- O App Freedom usa o WebView2 da Microsoft, que muda de pasta a cada
+  atualização. Uma tarefa do Windows ("WMC Conferencia - quiosque (verificar)")
+  confere isso ao ligar o PC e todo dia às 6h e libera a pasta nova sozinha.
+- Arquivos do quiosque ficam em C:\ProgramData\WMC Conferencia\quiosque
+  (resultado.txt mostra o último resultado).
