@@ -494,7 +494,7 @@ class JanelaPrincipal(QMainWindow):
         self.configs_fora.voltar.connect(lambda: self._raiz(self.login))
         self.topo.aba.connect(self._ir_aba)
         self.topo.config.connect(self._abrir_config)
-        self.topo.sair.connect(self._sair)
+        self.topo.sair.connect(lambda: self._sair(esquecer=True))   # "Sair" clicado: login em branco
         self.topo.tema.connect(self._alternar_tema)
         self.topo.set_tema(self.config.tema)
         self.configs.voltar.connect(lambda: self._ir_aba(self._aba_atual))
@@ -636,8 +636,11 @@ class JanelaPrincipal(QMainWindow):
             self.topo.abas.selecionar(None)
             self.mostrar(self.configs)
 
-    def _sair(self):
+    def _sair(self, esquecer: bool = False):
+        """esquecer=True só no "Sair" clicado pela pessoa; sessão expirada mantém usuário e senha."""
         if self._pode_sair_da_conferencia():
+            if esquecer:
+                self.config.esquecer_login()
             self._raiz(self.login)
 
     def _abrir_leitura(self, pedido, continuar):

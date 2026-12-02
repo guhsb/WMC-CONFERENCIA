@@ -64,7 +64,8 @@ def _versao_tupla(txt: str) -> tuple[int, ...]:
 def _reabrir(exe: str):
     env = dict(os.environ)
     env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"   # o novo .exe extrai os arquivos dele (não usa os do antigo)
-    subprocess.Popen([exe] + sys.argv[1:], env=env, close_fds=True,
+    args = [a for a in sys.argv[1:] if a != "--esperar"] + ["--esperar"]   # espera este fechar (instancia.py)
+    subprocess.Popen([exe] + args, env=env, close_fds=True,
                      creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
 
 

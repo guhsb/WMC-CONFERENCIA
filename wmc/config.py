@@ -88,6 +88,18 @@ class Config:
         except Exception:
             return ""
 
+    def esquecer_login(self) -> None:
+        """"Sair" (pedido do usuário, 25/11/2026): apaga a senha guardada e o usuário, para o próximo
+        conferente achar o login em branco."""
+        if keyring and self.usuario:
+            try:
+                keyring.delete_password(SERVICO_CREDENCIAL, self.usuario)
+            except Exception:
+                pass
+        self.usuario = ""
+        self.senhaMD5 = ""
+        self.salvar()
+
     def gravar_senha(self, senha: str) -> None:
         if not keyring or not self.usuario:
             return
