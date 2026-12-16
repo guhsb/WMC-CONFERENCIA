@@ -41,14 +41,15 @@ jobs:
 
       - name: Bibliotecas
         if: steps.ver.outputs.publicar == 'sim'
-        run: python -m pip install PySide6==6.12.0 requests==2.34.2 keyring==25.7.0 pyinstaller==6.22.3
+        run: python -m pip install PySide6==6.12.0 requests==2.34.2 keyring==25.7.0 paramiko==5.1.0 firebirdsql==1.5.1 pyinstaller==6.22.3
 
       - name: Montar o EXE
         if: steps.ver.outputs.publicar == 'sim'
         run: >
           python -m PyInstaller --noconfirm --clean --onefile --windowed --name "WMC Conferencia"
           --icon "wmc\assets\icone.ico" --add-data "wmc\assets;assets"
-          --hidden-import keyring.backends.Windows --exclude-module tkinter
+          --hidden-import keyring.backends.Windows --hidden-import paramiko --hidden-import firebirdsql
+          --exclude-module tkinter
           --distpath dist main.py
 
       - name: Conferir

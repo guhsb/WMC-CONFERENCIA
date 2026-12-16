@@ -8,6 +8,7 @@ leitura é reenviada sozinha; lista vazia não trava; configuração inválida n
 from __future__ import annotations
 
 import datetime as dt
+import re
 
 from PySide6.QtCore import QRegularExpression, Qt, Signal
 from PySide6.QtGui import (QBrush, QColor, QDoubleValidator, QKeySequence, QRegularExpressionValidator,
@@ -21,6 +22,7 @@ from .config import Config
 from .leitor import CampoLeitura, CapturaLeitor, bipe_leitura, som_erro, som_ok, som_remover
 from .ui_base import atalhos_clicaveis, aviso, botao_grande, card, confirmar, fmt_qtde, primario, rodar, rotulo, titulo
 from .hora import agora, hoje
+from .telas_conferencia import _barras_iguais, _codigo_alternativo
 
 MSG_SAIR = "Deseja sair sem finalizar a leitura do Inventário?"
 MSG_FINALIZAR_T = "Deseja finalizar o inventário e gerar a movimentação de estoque?"
@@ -232,6 +234,8 @@ class TelaLeituraInventario(QWidget):
         self.cod_produto = QLineEdit(); self.cod_produto.setPlaceholderText("Informar Código")
         self.cod_produto.setMaxLength(20)
         self.qtde = QLineEdit(); self.qtde.setPlaceholderText("Quantidade (vazio = 1)")
+        # aceita fração (usuário, 16/12/2026): o servidor grava como está (0,67 CX = 4 de uma caixa de 6),
+        # sem converter unidade; vírgula vira ponto em api_inventario._qtde (com vírgula o servidor dá erro)
         v = QDoubleValidator(-999999, 999999, 3, self); v.setNotation(QDoubleValidator.StandardNotation)
         self.qtde.setValidator(v)
         for w in (self.cod_produto, self.qtde):
@@ -385,6 +389,16 @@ class TelaLeituraInventario(QWidget):
 
         rodar(tarefa, fim, self._erro)
 
+    def _produto_por_barras(self, codigo: str) -> str:
+        """Código do produto do inventário cujo código de barras (na descrição) é o lido; '' se nenhum
+        ou mais de um (ex. 18-56100 e 18-56100-1 têm o mesmo código: não adivinha)."""
+        cod = (codigo or "").strip()
+        if not cod.isdigit() or len(cod) < 8:
+            return ""
+        achados = {str(p.get("codproduto", "")).strip() for p in self.itens
+                   if any(_barras_iguais(cod, n) for n in re.findall(r"\d{8,14}", str(p.get("produto", ""))))}
+        return achados.pop() if len(achados) == 1 else ""
+
     def _lotes_do_produto(self, cod: str) -> list[tuple[int, str]]:
         vistos, out = set(), []
         for p in self.itens:
@@ -437,10 +451,28 @@ class TelaLeituraInventario(QWidget):
         api = ApiInventario(self.config)
         nro = self.nro
 
+        # cadastro de código de barras inconsistente (16/12/2026, inventário 644: FUSCA aceita só com o 0
+        # na frente, 12389 aceita com e sem) -> mesma proteção da conferência, na mesma ordem segura
+        pelo_produto = self._produto_por_barras(l["barras"]) if l["barras"] else ""
+
         def tarefa() -> RespostaLeitura:
-            if l["barras"]:
-                return api.leitura_cod_barras(nro, l["barras"], l["qtde"], l["lote"])
-            return api.leitura_codigo(nro, l["codigo"], l["qtde"], l["lote"])
+            if not l["barras"]:
+                return api.leitura_codigo(nro, l["codigo"], l["qtde"], l["lote"])
+            r = api.leitura_cod_barras(nro, l["barras"], l["qtde"], l["lote"])
+            if r.ok or r.pedir_lote:
+                return r
+            # 1) código lido está na descrição de UM produto do inventário -> lança pelo código do produto
+            if pelo_produto:
+                r2 = api.leitura_codigo(nro, pelo_produto, l["qtde"], l["lote"])
+                if r2.ok or r2.pedir_lote:
+                    return r2
+            # 2) outro formato do mesmo código (0 a mais/a menos, sem o dígito verificador)
+            alt = _codigo_alternativo(l["barras"])
+            if alt:
+                r3 = api.leitura_cod_barras(nro, alt, l["qtde"], l["lote"])
+                if r3.ok or r3.pedir_lote:
+                    return r3
+            return r
 
         def fim(r: RespostaLeitura):
             self._enviando = False

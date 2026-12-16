@@ -15,7 +15,8 @@ echo Feche o programa antes, se estiver aberto.
 echo.
 python -m PyInstaller --noconfirm --clean --onefile --windowed --name "WMC Conferencia" ^
   --icon "%~dp0wmc\assets\icone.ico" --add-data "%~dp0wmc\assets;assets" ^
-  --hidden-import keyring.backends.Windows --exclude-module tkinter ^
+  --hidden-import keyring.backends.Windows --hidden-import paramiko --hidden-import firebirdsql ^
+  --exclude-module tkinter ^
   --workpath "%TEMP%\wmc-conferencia-build" --specpath "%TEMP%\wmc-conferencia-build" ^
   --distpath "%~dp0dist" main.py
 echo.

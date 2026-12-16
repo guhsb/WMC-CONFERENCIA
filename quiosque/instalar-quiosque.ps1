@@ -80,10 +80,29 @@ if ($fontes) {
 # --- 4. WMC (sistema) ---
 Write-Host ""
 Write-Host "[3/3] WMC (sistema)"
+$kit = Achar-KitWmc
+if ($kit) {
+    Write-Host "  Kit do WMC: $kit"
+    try { Preparar-KitWmc $kit } catch { Write-Host "  Aviso: $($_.Exception.Message)" -ForegroundColor Yellow }
+}
 $wmc = Achar-Wmc
+$extras = @()
+if ($wmc -and ($wmc.connect -or $wmc.exe -like '*\ConnectLauncher.exe')) {
+    # WMC pelo TSplus (.connect): leva o cliente para Program Files e libera os programas que ele abre
+    try {
+        $t = Preparar-TSplus $wmc
+        $wmc = $t.wmc
+        $extras = $t.permitidos
+        Write-Host "  Cliente TSplus copiado para $($wmc.dir)"
+    } catch {
+        Write-Host "  Aviso: $($_.Exception.Message). Seguindo sem o WMC." -ForegroundColor Yellow
+        $wmc = $null
+    }
+}
 if ($wmc) {
     Criar-Atalho (Join-Path $menu 'WMC.lnk') $wmc.exe $wmc.args $wmc.dir
     $permitidos += $wmc.exe
+    $permitidos += $extras | Where-Object { $_ -ne $wmc.exe -and (Test-Path $_) }
     $fixados += '%ALLUSERSPROFILE%\Microsoft\Windows\Start Menu\Programs\WMC.lnk'
     $wmc | ConvertTo-Json | Set-Content (Join-Path $DADOS 'wmc.json') -Encoding UTF8
     Write-Host "  OK: $($wmc.exe) $($wmc.args)"

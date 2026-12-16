@@ -241,7 +241,7 @@ class DialogoEtiquetas(QDialog):
 
     def __init__(self, config: Config, rotulo_nro: str, nro: int, pai=None, tipo: int = 1,
                  finalizada_em: dt.datetime | None = None, travar: bool = True,
-                 inicial: dict | None = None, origem: str = "Conferência"):
+                 inicial: dict | None = None, origem: str = "Conferência", juntos: list | None = None):
         """travar: código do cliente e Cidade/UF vêm do pedido e NÃO podem ser trocados (pedido do
         usuário, 18/11/2026) — só destravam se o servidor não encontrar o dado.
         inicial: dados de uma etiqueta do histórico (para imprimir de novo; não busca no servidor)."""
@@ -387,9 +387,10 @@ class DialogoEtiquetas(QDialog):
             b_pular.setText("Cancelar")
         if inicial:   # imprimir de novo: mesmos volumes e pedidos que vão junto
             self.volumes.setValue(int(inicial.get("volumes") or 1))
-            for j in inicial.get("juntos") or []:
-                self.lista_juntos.addItem(str(j))
-            self.lista_juntos.setVisible(self.lista_juntos.count() > 0)
+            juntos = inicial.get("juntos") or []
+        for j in juntos or []:   # conferência de vários pedidos: os outros já vêm aqui
+            self.lista_juntos.addItem(str(j))
+        self.lista_juntos.setVisible(self.lista_juntos.count() > 0)
         self.volumes.lineEdit().returnPressed.connect(self._imprimir)
         self.volumes.setFocus()
         self.volumes.selectAll()

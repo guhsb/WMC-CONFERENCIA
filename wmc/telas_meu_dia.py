@@ -1,5 +1,7 @@
 """Aba "Meu Dia": o próprio conferente vê quantos pedidos conferiu, quanto tempo cada um levou e
-quanto tempo passou bipando no dia (pedido do usuário, 25/11/2026). Dados em produtividade.py."""
+quanto tempo passou bipando no dia (pedido do usuário, 25/11/2026). Dados em produtividade.py.
+Desde 02/12/2026 vem do BANCO do WMC (todas as conferências do login, de qualquer PC ou celular), só do
+próprio conferente; sem o acesso ao banco configurado, usa o histórico deste PC."""
 from __future__ import annotations
 
 import datetime as dt
@@ -13,9 +15,9 @@ from PySide6.QtWidgets import (
 from .api import ROTULO_NRO
 from .config import Config
 from .hora import hoje
-from .produtividade import do_dia, resumo
+from .produtividade import do_dia_melhor, resumo
 from .telas_conferencia import fmt_duracao
-from .ui_base import card, fmt_qtde, rotulo, titulo
+from .ui_base import card, fmt_qtde, rodar, rotulo, titulo
 
 COLUNAS = ["Pedido", "Cliente", "Início", "Fim", "Tempo", "Situação", "Unidades"]
 
@@ -51,7 +53,8 @@ class TelaMeuDia(QWidget):
         b_ant = QPushButton("◀"); b_ant.setToolTip("Dia anterior")
         b_prox = QPushButton("▶"); b_prox.setToolTip("Próximo dia")
         b_hoje = QPushButton("Hoje")
-        for b in (b_ant, b_prox, b_hoje):
+        b_atual = QPushButton("⟳ Atualizar"); b_atual.setToolTip("Buscar de novo")
+        for b in (b_ant, b_prox, b_hoje, b_atual):
             b.setMinimumHeight(36); b.setCursor(Qt.PointingHandCursor)
         self.lb_quem = QLabel(); self.lb_quem.setObjectName("texto2")
 
@@ -59,6 +62,7 @@ class TelaMeuDia(QWidget):
         topo.addWidget(titulo("Meu Dia")); topo.addSpacing(12); topo.addWidget(self.lb_quem)
         topo.addStretch()
         topo.addWidget(b_ant); topo.addWidget(self.data); topo.addWidget(b_prox); topo.addWidget(b_hoje)
+        topo.addWidget(b_atual)
 
         # ---- cartões de números
         self.v_pedidos = QLabel("0"); self.v_tempo = QLabel("—")
@@ -96,9 +100,9 @@ class TelaMeuDia(QWidget):
         ll.addWidget(rotulo("Pedidos conferidos no dia"))
         ll.addWidget(self.tabela, 1)
         ll.addWidget(self.lb_vazio)
-        obs = QLabel("Conta só conferências FINALIZADAS neste computador. Tempo = da abertura do pedido "
-                     "até o “Sim” do finalizar (se saiu e continuou depois, o intervalo entra junto).")
+        obs = QLabel()
         obs.setObjectName("atalhos"); obs.setWordWrap(True)
+        self.lb_obs = obs
         ll.addWidget(obs)
 
         lay = QVBoxLayout(self)
@@ -111,6 +115,8 @@ class TelaMeuDia(QWidget):
         b_ant.clicked.connect(lambda: self.data.setDate(self.data.date().addDays(-1)))
         b_prox.clicked.connect(lambda: self.data.setDate(self.data.date().addDays(1)))
         b_hoje.clicked.connect(self._ir_hoje)
+        b_atual.clicked.connect(self._preencher)
+        self._pedido_seq = 0
         self.data.dateChanged.connect(lambda _d: self._preencher())
 
     def _ir_hoje(self):
@@ -129,7 +135,25 @@ class TelaMeuDia(QWidget):
     def _preencher(self):
         qd = self.data.date()
         dia = dt.date(qd.year(), qd.month(), qd.day())
-        itens = do_dia(self.config.usuario, dia)
+        usuario = self.config.usuario
+        self._pedido_seq += 1
+        seq = self._pedido_seq
+        self.lb_obs.setText("Buscando suas conferências…")
+
+        def ok(res):
+            if seq == self._pedido_seq:   # ignora respostas de uma busca antiga (trocou de dia)
+                self._mostrar(dia, *res)
+
+        rodar(lambda: do_dia_melhor(usuario, dia), ok, lambda m: self.lb_obs.setText(m))
+
+    def _mostrar(self, dia: dt.date, itens: list[dict], origem: str, aviso_: str):
+        if origem == "banco":
+            obs = ("Dados do banco do WMC: todas as SUAS conferências (deste PC, de outros PCs e do celular). "
+                   "Tempo = da abertura até a finalização; pedidos conferidos juntos contam o tempo uma vez só.")
+        else:
+            obs = ("Conta só conferências FINALIZADAS neste computador (acesso ao banco não configurado). "
+                   "Tempo = da abertura do pedido até o “Sim” do finalizar.")
+        self.lb_obs.setText((aviso_ + "  ·  " if aviso_ else "") + obs)
         r = resumo(itens)
         self.v_pedidos.setText(str(r["pedidos"]))
         self.v_tempo.setText(_tempo_longo(r["segundos"]) if itens else "—")
@@ -144,7 +168,8 @@ class TelaMeuDia(QWidget):
             nro = str(h.get("nro", ""))
             if tipo != 1:  # romaneio / lote de carga: deixa claro o que é
                 nro = f"{nro} ({ROTULO_NRO.get(tipo, '').replace('Nº ', '')})"
-            valores = [nro, str(h.get("cliente") or ""), _hora(h.get("inicio")), _hora(h.get("fim")),
+            fim = "…" if h.get("andamento") else _hora(h.get("fim"))
+            valores = [nro, str(h.get("cliente") or ""), _hora(h.get("inicio")), fim,
                        fmt_duracao(h.get("segundos") or 0), str(h.get("situacao") or ""),
                        fmt_qtde(h.get("unidades") or 0)]
             lin = self.tabela.rowCount()

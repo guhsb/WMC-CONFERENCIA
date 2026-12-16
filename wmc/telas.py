@@ -23,7 +23,7 @@ from .telas_entradas import MSG_SAIR as MSG_SAIR_ENTRADA, TelaEntradas
 from .telas_etiquetas import TelaEtiquetas
 from .telas_inventario import TelaInventario
 from .telas_meu_dia import TelaMeuDia
-from .ui_base import Pilulas, botao_grande, card, rodar, rotulo, titulo
+from .ui_base import Pilulas, botao_grande, card, confirmar, rodar, rotulo, titulo
 from .hora import agora, hoje
 
 PADRAO_LEITURA = [("Leitora", "L"), ("Manual", "M")]
@@ -237,6 +237,22 @@ class TelaConfiguracoes(QWidget):
         f3.addRow("Tamanhos p/ envio imediato", self.tamanhos)
         l3.addLayout(f3)
 
+        # acesso direto ao banco do WMC, para o "Meu Dia" (02/12/2026). A chave (WMCB1:...) é colada
+        # uma vez por PC e fica no cofre do Windows — nunca no GitHub nem no config.json.
+        c4, l4 = card()
+        l4.addWidget(rotulo("Banco de dados (Meu Dia)"))
+        self.lb_banco = QLabel(); self.lb_banco.setWordWrap(True)
+        l4.addWidget(self.lb_banco)
+        b_colar = QPushButton("Colar chave de acesso")
+        self.b_testar_banco = QPushButton("Testar")
+        b_apagar = QPushButton("Apagar chave")
+        lbb = QHBoxLayout(); lbb.addWidget(b_colar); lbb.addWidget(self.b_testar_banco); lbb.addWidget(b_apagar)
+        lbb.addStretch()
+        l4.addLayout(lbb)
+        b_colar.clicked.connect(self._colar_chave_banco)
+        self.b_testar_banco.clicked.connect(self._testar_banco)
+        b_apagar.clicked.connect(self._apagar_chave_banco)
+
         btn_salvar = botao_grande("Salvar")
         btn_voltar = botao_grande("Voltar", "")
         rod = QHBoxLayout(); rod.addStretch(); rod.addWidget(btn_voltar); rod.addWidget(btn_salvar)
@@ -245,7 +261,7 @@ class TelaConfiguracoes(QWidget):
         conteudo.setMaximumWidth(820)
         lc = QVBoxLayout(conteudo); lc.setContentsMargins(0, 0, 0, 0); lc.setSpacing(12)
         lc.addWidget(titulo("Configurações"))
-        lc.addWidget(c1); lc.addWidget(c2); lc.addWidget(c3)
+        lc.addWidget(c1); lc.addWidget(c2); lc.addWidget(c3); lc.addWidget(c4)
         lc.addLayout(rod)
         lc.addStretch()
         miolo = QWidget()
@@ -291,6 +307,58 @@ class TelaConfiguracoes(QWidget):
         self.etq_larg.setValue(c.etiquetaLarguraMm)
         self.etq_alt.setValue(c.etiquetaAlturaMm)
         self.lb_status.clear()
+        self._mostrar_banco()
+
+    # ---- banco de dados (Meu Dia)
+    def _mostrar_banco(self, extra: str = "", ok: bool | None = None):
+        from . import banco
+        if banco.configurado():
+            txt = "✔ Chave de acesso configurada neste PC. O Meu Dia usa os dados do banco do WMC."
+        else:
+            txt = ("Sem chave de acesso: o Meu Dia mostra só o que foi conferido NESTE computador. "
+                   "Peça a chave ao setor fiscal e clique em “Colar chave de acesso”.")
+        cor = {True: "color:#067a54; font-weight:600", False: "color:#a61b1b", None: ""}[ok]
+        self.lb_banco.setStyleSheet(cor)
+        self.lb_banco.setText(txt + ("\n" + extra if extra else ""))
+
+    def _colar_chave_banco(self):
+        from PySide6.QtWidgets import QInputDialog
+        from . import banco
+        texto, ok = QInputDialog.getText(self, "Chave de acesso ao banco",
+                                         "Cole a chave (começa com WMCB1:):", QLineEdit.Password)
+        if not ok or not texto.strip():
+            return
+        try:
+            banco.gravar_chave(texto)
+        except Exception as e:  # noqa: BLE001
+            self._mostrar_banco(f"✖ {e}", False)
+            return
+        self._mostrar_banco("Chave guardada. Testando…")
+        self._testar_banco()
+
+    def _testar_banco(self):
+        from . import banco
+        if not banco.configurado():
+            self._mostrar_banco()
+            return
+        self.b_testar_banco.setEnabled(False)
+        self._mostrar_banco("Testando a conexão (pode levar alguns segundos)…")
+
+        def fim(txt):
+            self.b_testar_banco.setEnabled(True)
+            self._mostrar_banco(f"✔ {txt}", True)
+
+        def erro(m):
+            self.b_testar_banco.setEnabled(True)
+            self._mostrar_banco(f"✖ {m}", False)
+
+        rodar(banco.testar, fim, erro)
+
+    def _apagar_chave_banco(self):
+        from . import banco
+        if banco.configurado() and confirmar(self, "Banco de dados", "Apagar a chave de acesso deste PC?"):
+            banco.apagar_chave()
+            self._mostrar_banco("Chave apagada.")
 
     def _mostrar_url_final(self, texto):
         try:
@@ -600,8 +668,7 @@ class JanelaPrincipal(QMainWindow):
         caixa.exec()
         if caixa.clickedButton() is not sim:
             return False
-        api = WMCApi(self.config)
-        rodar(lambda: api.processar_conferindo("F"), lambda _r: None)
+        self.leitura.liberar_no_servidor()
         self.leitura.fechar()
         self.resultado._parar()
         return True
@@ -643,12 +710,12 @@ class JanelaPrincipal(QMainWindow):
                 self.config.esquecer_login()
             self._raiz(self.login)
 
-    def _abrir_leitura(self, pedido, continuar):
-        self.leitura.abrir(pedido, continuar)
+    def _abrir_leitura(self, pedidos, continuar):
+        self.leitura.abrir(pedidos, continuar)
         self.pilha.setCurrentWidget(self.leitura)
 
     def _abrir_resultado(self, ordem):
-        self.resultado.abrir(self.leitura.pedido, ordem)
+        self.resultado.abrir(self.leitura.pedidos, ordem)
         self.pilha.setCurrentWidget(self.resultado)
 
     def _finalizada(self):
@@ -667,7 +734,7 @@ class JanelaPrincipal(QMainWindow):
                 e.ignore()
                 return
             try:
-                WMCApi(self.config).processar_conferindo("F")
+                self.leitura.liberar_no_servidor(esperar=True)
             except ErroServidor:
                 pass
         elif self.entradas.em_andamento():

@@ -71,13 +71,86 @@ def do_dia(usuario: str, dia: dt.date) -> list[dict]:
     return itens
 
 
+def _tempo_unido(itens: list[dict]) -> int:
+    """Segundos em que a pessoa esteve conferindo, SEM contar duas vezes o tempo em que conferiu vários
+    pedidos juntos (02/12/2026: 3 pedidos do mesmo cliente abertos ao mesmo tempo)."""
+    faixas = sorted((a, b) for a, b in ((_ler_data(h.get("inicio")), _ler_data(h.get("fim"))) for h in itens)
+                    if a and b and b > a)
+    total, ini, fim = 0, None, None
+    for a, b in faixas:
+        if fim is None or a > fim:
+            if fim is not None:
+                total += (fim - ini).total_seconds()
+            ini, fim = a, b
+        else:
+            fim = max(fim, b)
+    if fim is not None:
+        total += (fim - ini).total_seconds()
+    return int(total)
+
+
+# ------------------------------------------------------------------ dados do banco (02/12/2026)
+SQL_DIA = """
+select c.nrolote, c.data, c.hora, c.datafin, c.horafin, c.situacao, p.nropedido, trim(cl.nome),
+       (select sum(l.qtde_resultado) from conferenciasleitura l where l.nrolote = c.nrolote),
+       (select count(distinct coalesce(l.codproduto_resultado, l.codproduto))
+          from conferenciasleitura l where l.nrolote = c.nrolote)
+  from conferencias c
+  join usuarios u on u.codusuario = c.codusuario
+  left join pedidos p on p.nroloteconf = c.nrolote
+  left join clientes cl on cl.codcliente = p.codcliente
+ where upper(trim(u.login)) = ? and c.data = ? and c.situacao in ('F', 'A')
+"""
+
+
+def do_dia_banco(usuario: str, dia: dt.date) -> list[dict]:
+    """Conferências do usuário no dia, direto do banco do WMC (inclui as feitas no celular e em outros
+    PCs). Só do PRÓPRIO login (pedido do usuário: cada um vê só a sua). Em andamento vem com fim = agora."""
+    from . import banco
+    u = (usuario or "").strip().upper()
+    if not u:
+        return []
+    itens = []
+    for (lote, d_ini, h_ini, d_fim, h_fim, sit, nro, cliente, unid, prods) in banco.consultar(SQL_DIA, (u, dia)):
+        ini = dt.datetime.combine(d_ini, h_ini) if d_ini and h_ini else None
+        if ini is None:
+            continue
+        andamento = sit != "F" or not (d_fim and h_fim)
+        fim = agora().replace(tzinfo=None) if andamento else dt.datetime.combine(d_fim, h_fim)
+        fim = max(fim, ini)
+        itens.append({
+            "usuario": u, "nro": int(nro or lote), "tipo": 1, "nroloteconf": int(lote),
+            "cliente": cliente or "", "situacao": "Em andamento" if andamento else "Finalizada",
+            "andamento": andamento,
+            "inicio": ini.replace(microsecond=0).isoformat(), "fim": fim.replace(microsecond=0).isoformat(),
+            "segundos": max(0, int((fim - ini).total_seconds())),
+            "produtos": int(prods or 0), "unidades": float(unid or 0),
+        })
+    itens.sort(key=lambda h: h["inicio"], reverse=True)
+    return itens
+
+
+def do_dia_melhor(usuario: str, dia: dt.date) -> tuple[list[dict], str, str]:
+    """(itens, origem, aviso). Usa o banco quando o acesso está configurado; senão (ou se falhar) o
+    histórico deste PC. Rodar fora da tela (demora 1 a 4 s)."""
+    from . import banco
+    if banco.configurado():
+        try:
+            return do_dia_banco(usuario, dia), "banco", ""
+        except Exception as e:  # noqa: BLE001
+            return do_dia(usuario, dia), "local", f"Banco indisponível ({e}); mostrando o histórico deste PC."
+    return do_dia(usuario, dia), "local", ""
+
+
 def resumo(itens: list[dict]) -> dict:
-    """Totais de uma lista de conferências: quantidade, tempo bipando, média, mais rápida/lenta."""
-    segs = [int(h.get("segundos") or 0) for h in itens]
-    total = sum(segs)
+    """Totais: pedidos FINALIZADOS, tempo conferindo (sem contar 2x o tempo de pedidos juntos), média,
+    mais rápida/lenta. Conferências em andamento entram no tempo, não na contagem."""
+    fin = [h for h in itens if not h.get("andamento")]
+    segs = [int(h.get("segundos") or 0) for h in fin]
+    total = _tempo_unido(itens)
     return {
-        "pedidos": len(itens), "segundos": total,
-        "media": total / len(segs) if segs else 0,
+        "pedidos": len(fin), "segundos": total,
+        "media": _tempo_unido(fin) / len(segs) if segs else 0,
         "mais_rapido": min(segs) if segs else 0, "mais_lento": max(segs) if segs else 0,
         "unidades": sum(float(h.get("unidades") or 0) for h in itens),
         "primeiro": min((str(h.get("inicio", "")) for h in itens), default=""),

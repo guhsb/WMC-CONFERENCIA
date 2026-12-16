@@ -81,11 +81,13 @@ class WMCApi:
         self.config = config
         self.soap = ClienteSoap(config.urlIntegracao, config.timeout)
 
-    def json_config(self, senha: str = "") -> str:
-        """ConfigVO do app (id e nrolote são números; nrolote = nº da conferência em andamento)."""
+    def json_config(self, senha: str = "", nrolote: int | None = None) -> str:
+        """ConfigVO do app (id e nrolote são números; nrolote = nº da conferência em andamento).
+        nrolote: a conferência desta chamada. Com vários pedidos abertos juntos (02/12/2026) cada chamada
+        leva o lote do SEU pedido, em vez do config.nrolote (que é um só)."""
         c = self.config
         try:
-            nrolote = int(c.nrolote or 0)
+            nrolote = int(nrolote or c.nrolote or 0)
         except ValueError:
             nrolote = 0
         return objeto_delphi("ConfigVO", {
@@ -121,7 +123,7 @@ class WMCApi:
 
     # ---------------- conferência de pedidos/romaneios/lotes
     def _cp(self, pedido: Pedido) -> dict:
-        return {"pJSONConfig": self.json_config(), "pJSONPedido": pedido.json()}
+        return {"pJSONConfig": self.json_config(nrolote=pedido.nroloteconf or None), "pJSONPedido": pedido.json()}
 
     def _com_repeticao(self, operacao: str, p: Pedido) -> Retorno:
         """O servidor às vezes responde Fault "Invalid pointer operation" de forma passageira (ex.: 18/11/2026,
@@ -155,14 +157,14 @@ class WMCApi:
     def localizar_nro_conferencia(self, p: Pedido) -> Retorno:
         return self._com_repeticao("LocalizarNroConferencia", p)
 
-    def processar_conferindo(self, valor: str) -> str:
+    def processar_conferindo(self, valor: str, nrolote: int | None = None) -> str:
         # O app envia pConferindo duas vezes; mantido igual.
         # O servidor SEMPRE responde Fault "Invalid pointer operation" (visto desde 17/11/2026) e o app do
         # celular ignora a resposta. Aqui também: o erro NÃO pode derrubar quem chamou — era isso que
         # fazia o "Continuar" conferência não abrir (18/11/2026).
         try:
             return self.soap.chamar("ProcessarConferindo", [
-                ("pJSONConfig", self.json_config()), ("pConferindo", valor), ("pConferindo", valor)])
+                ("pJSONConfig", self.json_config(nrolote=nrolote)), ("pConferindo", valor), ("pConferindo", valor)])
         except ErroServidor:
             return ""
 
@@ -172,15 +174,15 @@ class WMCApi:
 
     def efetuar_leitura(self, l: Leitura) -> Retorno:
         return self._ret("EfetuarLeitura",
-                         {"pJSONConfig": self.json_config(), "pJSONConferencia_Leitura": l.json()})
+                         {"pJSONConfig": self.json_config(nrolote=l.nrolote), "pJSONConferencia_Leitura": l.json()})
 
     def processar_leitura(self, l: Leitura) -> Retorno:
         return self._ret("ProcessarLeitura",
-                         {"pJSONConfig": self.json_config(), "pJSONConferencia_Leitura": l.json()})
+                         {"pJSONConfig": self.json_config(nrolote=l.nrolote), "pJSONConferencia_Leitura": l.json()})
 
     def localizar_ped_prods(self, p: Pedido, exibir_status: bool, resultado_conf: bool,
                             ordem: str) -> list[dict]:
-        params = [("pJSONConfig", self.json_config()), ("pJSONPedido", p.json()),
+        params = [("pJSONConfig", self.json_config(nrolote=p.nroloteconf or None)), ("pJSONPedido", p.json()),
                   ("pExibirStatus", exibir_status), ("pResultadoConf", resultado_conf),
                   ("pOrdem", ordem)]
         texto = ""
@@ -199,8 +201,8 @@ class WMCApi:
     def localizar_volumes(self, p: Pedido, total_volumes: int) -> list[dict]:
         """Dados das etiquetas de volume (traz codcliente/cliente). O app repete pJSONPedido."""
         texto = self.soap.chamar("LocalizarVolumes", [
-            ("pJSONConfig", self.json_config()), ("pJSONPedido", p.json()), ("pJSONPedido", p.json()),
-            ("pTotVolumes", int(total_volumes))])
+            ("pJSONConfig", self.json_config(nrolote=p.nroloteconf or None)), ("pJSONPedido", p.json()),
+            ("pJSONPedido", p.json()), ("pTotVolumes", int(total_volumes))])
         d = campos(ler_json(texto))
         if isinstance(d, dict) and "cod" in d:  # erro do servidor {cod, msg}
             raise ErroServidor(str(d.get("msg") or "Erro ao localizar volumes"))

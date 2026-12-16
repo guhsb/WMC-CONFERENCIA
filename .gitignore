@@ -9,3 +9,9 @@ build/
 # análises do APK da WMC e especificação interna: ficam só no PC
 docs/
 ESPECIFICACAO.md
+# kit do fornecedor WMC (conexão TSplus, instaladores): nunca no GitHub público
+Sistema WMC Client/
+*.connect
+*.msi
+*.rdp
+*.env

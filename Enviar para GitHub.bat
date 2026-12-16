@@ -18,7 +18,7 @@ python subir_versao.py
 :copiar
 echo.
 echo Copiando para %DESTINO% ...
-robocopy "%~dp0." "%DESTINO%" /MIR /XD .git dist build __pycache__ docs /XF ESPECIFICACAO.md *.pyc *.exe *.exe.novo *.exe.old /NFL /NDL /NJH /NJS /NP
+robocopy "%~dp0." "%DESTINO%" /MIR /XD .git dist build __pycache__ docs "Sistema WMC Client" /XF ESPECIFICACAO.md *.pyc *.exe *.exe.novo *.exe.old *.connect *.msi *.rdp *.env /NFL /NDL /NJH /NJS /NP
 if errorlevel 8 (
   echo Deu erro ao copiar. Tire um print e mande para o Claude.
   pause

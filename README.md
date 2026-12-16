@@ -113,3 +113,22 @@ Para abrir sem comando: dois cliques em `Abrir WMC Conferencia.bat`.
 - Campos que o `login` espera no JSON — `wmc/api.py`, `json_config`.
 - Formato da resposta do `login` (hoje espera `{"cod": 1, "msg": ...}`).
 - Opções de *Padrão Leitura* e *Leitura Manual - Campo Foco* (hoje campos livres).
+
+## 02/12/2026 — Vários pedidos juntos + Meu Dia pelo banco
+
+**Vários pedidos juntos (mesmo cliente):** na tela Conferência, bipe/digite o pedido e Enter → entra na
+lista; bipe o próximo e Enter; **Enter com o campo vazio = iniciar** (ou os botões "+ Adicionar" /
+"Iniciar"). Cada pedido vira uma conferência no servidor WMC e ganha uma aba na leitura. Cada bipe vai
+para o **1º pedido da lista que ainda precisa do produto**; completou, vai para o próximo (quantidade do
+F1 é dividida). Código de barras desconhecido: vai ao 1º pedido; se recusado, tenta o próximo; o programa
+aprende o produto e, se passou num pedido enquanto outro precisa, leva o excesso sozinho. Enviar (F9) só
+com TODOS certos; uma etiqueta só, com os outros pedidos em "Pedidos que vão junto".
+Toda chamada ao servidor leva o nº da conferência do próprio pedido (`json_config(nrolote=...)`).
+
+**Meu Dia pelo banco:** o programa abre o próprio túnel SSH (wmc/tunel.py, sem PuTTY) e lê CONFERENCIAS
+(+ PEDIDOS, CLIENTES, CONFERENCIASLEITURA) só do login de quem está conectado (USUARIOS.LOGIN) —
+inclui o celular e outros PCs. O GitHub é PÚBLICO: nenhuma senha no código. Cada PC recebe uma **chave
+de acesso** (WMCB1:...) em Configurações › Banco de dados (fica no cofre do Windows, por usuário do
+Windows — no quiosque, colar logado no usuário do quiosque). Gerar a chave: `python docs\gerar_chave_banco.py`
+(lê %USERPROFILE%\.freedom; grava em %USERPROFILE%\.freedom\wmc-conferencia-chave.txt). Sem chave, o Meu
+Dia usa o histórico local como antes. Pedidos conferidos juntos contam o tempo uma vez só.

@@ -32,6 +32,13 @@ class ErroInventario(Exception):
     pass
 
 
+def _qtde(qtde) -> str:
+    """Quantidade com PONTO: o servidor recusa vírgula ("'0,67' is not a valid floating point value",
+    testado 16/12/2026); com ponto aceita fração (0.67 entra como 0,67)."""
+    q = str(qtde or "").strip().replace(",", ".")
+    return q or "1"
+
+
 class ApiInventario(WMCApi):
 
     def _cru(self, operacao: str, params: list[tuple]) -> str:
@@ -81,13 +88,13 @@ class ApiInventario(WMCApi):
     def leitura_cod_barras(self, nro_inv: str, codbarras: str, qtde: str, nrolote: int = 0) -> RespostaLeitura:
         texto = self._cru("EfetuarLeituraProdutoInventarioPorCodBarras", [
             ("pCodBarras", codbarras), ("pNroInventario", str(nro_inv)),
-            ("pQtde", qtde or "1"), ("pNroLote", str(int(nrolote)))])
+            ("pQtde", _qtde(qtde)), ("pNroLote", str(int(nrolote)))])
         return self._ler(texto, True, codbarras)
 
     def leitura_codigo(self, nro_inv: str, codproduto: str, qtde: str, nrolote: int = 0) -> RespostaLeitura:
         texto = self._cru("EfetuarLeituraProdutoInventarioPorCodigo", [
             ("pCodProduto", codproduto), ("pNroInventario", str(nro_inv)),
-            ("pQtde", qtde or "1"), ("pNroLote", str(int(nrolote)))])
+            ("pQtde", _qtde(qtde)), ("pNroLote", str(int(nrolote)))])
         return self._ler(texto, False, codproduto)
 
     def reset_leitura(self, nro_inv: str, codproduto: str, nrolote: int = 0) -> RespostaLeitura:

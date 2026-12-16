@@ -24,8 +24,15 @@ ANTES DE INSTALAR (em cada PC)
 INSTALAR
 1. Copie esta pasta inteira para o PC (com o "WMC Conferencia.exe" dentro).
 2. Clique duas vezes em INSTALAR.bat e aceite a pergunta de administrador.
-3. Na parte do WMC, ele mostra os atalhos que achou: digite o número do certo
-   (ou P para escolher o arquivo do programa).
+3. Na parte do WMC, ele mostra os atalhos e as conexões TSplus (.connect) que
+   achou: digite o número do certo (ou P para escolher o arquivo).
+   O WMC é aberto pelo TSplus (arquivo .connect). O instalador copia o cliente
+   TSplus e a conexão para C:\Program Files\WMC Client (o usuário do quiosque
+   não enxerga a pasta RDP6 de outro usuário) e libera os programas dele e a
+   Área de Trabalho Remota (mstsc). Se o PC ainda não tiver o TSplus, coloque a
+   pasta "Sistema WMC Client" (kit da WMC) dentro desta pasta: o instalador
+   instala o cliente, tira o aviso de conexão RDP, põe a pasta nas exceções do
+   Defender (igual ao .bat da WMC) e oferece a impressora virtual.
 4. Espere aparecer "PRONTO!" e reinicie o PC.
 5. Na primeira vez, entre/configure em cada programa (login, servidor,
    impressora). O usuário do quiosque é novo, então começa sem configuração.

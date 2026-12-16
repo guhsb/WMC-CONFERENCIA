@@ -12,11 +12,12 @@ import re
 import threading
 import time
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QDoubleValidator, QIntValidator, QPixmap, QIcon
+from PySide6.QtCore import QEvent, QRegularExpression, Qt, QTimer, Signal
+from PySide6.QtGui import (QBrush, QColor, QDoubleValidator, QIntValidator, QPixmap, QIcon,
+                           QRegularExpressionValidator)
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QMenu, QMessageBox, QPushButton, QSizePolicy, QVBoxLayout, QWidget, QFrame,
+    QMenu, QMessageBox, QPushButton, QSizePolicy, QTabBar, QVBoxLayout, QWidget, QFrame,
 )
 
 from .api import ROTULO_NRO, Leitura, Pedido, Retorno, WMCApi
@@ -381,8 +382,11 @@ class DialogoResumo(QDialog):
 
 # =====================================================================  Conferência
 class TelaConferencia(QWidget):
-    """Digitar o nº do pedido/romaneio/lote de carga e iniciar."""
-    iniciada = Signal(object, bool)  # (Pedido, continuar)
+    """Digitar o nº do pedido/romaneio/lote de carga e iniciar.
+    Vários pedidos juntos (pedido do usuário, 02/12/2026: ex. venda + venda + bonificação do mesmo cliente,
+    bipados juntos): números separados por espaço, vírgula ou +. Cada um vira uma conferência no servidor;
+    a ordem digitada é a prioridade (o 1º recebe o produto primeiro)."""
+    iniciada = Signal(object, object)  # (list[Pedido], {nro: continuar})
     voltar = Signal()
     sessao_expirada = Signal()
 
@@ -393,11 +397,23 @@ class TelaConferencia(QWidget):
         self.lb_instrucao.setWordWrap(True)
         self.lb_instrucao.setAlignment(Qt.AlignCenter)
         self.numero = QLineEdit()
-        self.numero.setValidator(QIntValidator(1, 2_000_000_000, self))
+        self.numero.setValidator(QRegularExpressionValidator(QRegularExpression(r"[0-9 ,;+/]*"), self))
         f = self.numero.font(); f.setPointSize(16); self.numero.setFont(f)
         self.numero.setMinimumHeight(50)
         self.btn = botao_grande("Iniciar conferência")
         self.btn.setMinimumHeight(50)
+        # Vários pedidos (02/12/2026, regra do usuário): tecla "+" = adiciona o pedido à lista;
+        # Enter = abre TODOS (a lista + o que estiver no campo). Tudo também com botão.
+        self.btn_add = QPushButton("+  Adicionar  (+)")
+        self.btn_add.setMinimumHeight(50)
+        self.btn_add.setToolTip("Adiciona o pedido à lista (tecla +)")
+        self.numero.installEventFilter(self)
+        self.lista_ped = QListWidget()
+        self.lista_ped.setMaximumHeight(150)
+        self.lista_ped.setToolTip("Duplo clique ou Delete = tirar da lista")
+        f2 = self.lista_ped.font(); f2.setPointSize(13); f2.setBold(True); self.lista_ped.setFont(f2)
+        self.lista_ped.hide()
+        self._nros: list[int] = []
         self.lb_situacao = QLabel()
         self.lb_situacao.setWordWrap(True)
         self.lb_situacao.setAlignment(Qt.AlignCenter)
@@ -415,11 +431,14 @@ class TelaConferencia(QWidget):
         cl.addWidget(self.lb_instrucao)
         linha = QHBoxLayout()
         linha.addWidget(self.numero, 1)
-        linha.addWidget(self.btn)
+        linha.addWidget(self.btn_add)
         cl.addLayout(linha)
+        cl.addWidget(self.lista_ped)
+        cl.addWidget(self.btn)
         cl.addWidget(self.lb_situacao)
-        dica = QLabel("Digite o número e tecle Enter · se já existir conferência, você escolhe "
-                      "Continuar ou Reiniciar")
+        dica = QLabel("Um pedido: número e Enter · vários do mesmo cliente: bipe o pedido e tecle + "
+                      "(entra na lista), bipe o próximo e +, e Enter abre TODOS · o 1º da lista recebe os "
+                      "produtos primeiro · se já existir conferência, você escolhe Continuar ou Reiniciar")
         dica.setObjectName("atalhos")
         dica.setWordWrap(True)
         cl.addWidget(dica)
@@ -437,8 +456,76 @@ class TelaConferencia(QWidget):
         lay.addWidget(self.lb_dia, 0, Qt.AlignHCenter)
         lay.addStretch()
 
-        self.numero.returnPressed.connect(self.leitura_pedido)
+        self.numero.returnPressed.connect(self._enter)
+        self.btn_add.clicked.connect(lambda: self._adicionar(self.numero.text()))
         self.btn.clicked.connect(self.leitura_pedido)
+        self.lista_ped.itemDoubleClicked.connect(self._remover)
+        sc = QShortcut(QKeySequence("Delete"), self.lista_ped)
+        sc.setContext(Qt.WidgetShortcut)
+        sc.activated.connect(lambda: self.lista_ped.currentItem() and self._remover(self.lista_ped.currentItem()))
+
+    # ---- lista de pedidos (vários juntos)
+    def _numeros(self, texto: str) -> list[int]:
+        nros = []
+        for t in re.findall(r"\d+", texto or ""):
+            n = int(t)
+            if 0 < n <= 2_000_000_000 and n not in nros:
+                nros.append(n)
+        return nros
+
+    def _enter(self):
+        """Enter = abre todos (a lista + o número do campo)."""
+        if self.btn.isEnabled():
+            self.leitura_pedido()
+
+    def eventFilter(self, obj, ev):
+        # tecla "+" (do teclado ou do numérico) no campo do número = adiciona o pedido à lista
+        if obj is self.numero and ev.type() == QEvent.KeyPress and ev.key() == Qt.Key_Plus:
+            if self.btn_add.isEnabled() and self.config.tipoConferencia == 1:
+                self._adicionar(self.numero.text())
+            return True
+        return super().eventFilter(obj, ev)
+
+    def _adicionar(self, texto: str):
+        nros = self._numeros(texto)
+        self.numero.clear()
+        if not nros:
+            if texto.strip():
+                self._ocupado(False, f"{ROTULO_NRO[self.config.tipoConferencia]} inválido")
+                som_erro()
+            self.numero.setFocus()
+            return
+        if self.config.tipoConferencia != 1:
+            self.numero.setText(str(nros[0]))
+            self.leitura_pedido()
+            return
+        repetidos = [n for n in nros if n in self._nros]
+        for n in nros:
+            if n not in self._nros:
+                self._nros.append(n)
+        self._mostrar_lista()
+        self._ocupado(False, f"Pedido {repetidos[0]} já está na lista" if repetidos else "")
+        self.numero.setFocus()
+
+    def _remover(self, it):
+        n = it.data(Qt.UserRole)
+        if n in self._nros:
+            self._nros.remove(n)
+        self._mostrar_lista()
+        self.numero.setFocus()
+
+    def _mostrar_lista(self):
+        self.lista_ped.clear()
+        for i, n in enumerate(self._nros):
+            it = QListWidgetItem(f"{i + 1}º   Pedido {n}")
+            it.setData(Qt.UserRole, n)
+            self.lista_ped.addItem(it)
+        self.lista_ped.setVisible(bool(self._nros))
+        q = len(self._nros)
+        self.btn.setText("Iniciar conferência  (Enter)" if q == 0
+                         else f"Abrir {'o pedido' if q == 1 else f'os {q} pedidos'}  (Enter)")
+        self.numero.setPlaceholderText("próximo pedido e +  ·  Enter = abrir todos" if q
+                                       else ROTULO_NRO[self.config.tipoConferencia])
 
     def _mudar_tipo(self, t):
         self.config.tipoConferencia = t
@@ -452,34 +539,58 @@ class TelaConferencia(QWidget):
         self.tipos.selecionar(self.config.tipoConferencia)
         t = self.config.tipoConferencia
         nome = {1: "pedido", 2: "romaneio", 3: "lote de carga"}[t]
-        self.lb_instrucao.setText(f"Digite o número do {nome} para iniciar a conferência")
-        self.numero.setPlaceholderText(ROTULO_NRO[t])
+        self.lb_instrucao.setText(f"Digite o número do {nome} para iniciar a conferência"
+                                  + (" (um ou vários)" if t == 1 else ""))
         self.numero.clear()
+        self._nros = []
+        self._mostrar_lista()
+        self.btn_add.setVisible(t == 1)
         self.lb_situacao.clear()
-        r = produtividade.resumo(produtividade.do_dia(self.config.usuario, hoje()))
-        if r["pedidos"]:
-            self.lb_dia.setText(f"Seu dia: {r['pedidos']} pedido{'s' if r['pedidos'] > 1 else ''} conferido"
-                                f"{'s' if r['pedidos'] > 1 else ''}  ·  {fmt_duracao(r['segundos'])} bipando  ·  "
-                                f"média {fmt_duracao(r['media'])} por pedido")
-        else:
-            self.lb_dia.setText("Seu dia: nenhum pedido conferido ainda")
         self.numero.setFocus()
+        self._mostrar_dia()
+
+    def _mostrar_dia(self):
+        """Resumo do dia do conferente (banco do WMC, ou histórico deste PC sem a chave do banco)."""
+        usuario = self.config.usuario
+
+        def ok(res):
+            itens, _origem, _aviso = res
+            r = produtividade.resumo(itens)
+            if r["pedidos"]:
+                n = r["pedidos"]
+                self.lb_dia.setText(f"Seu dia: {n} pedido{'s' if n > 1 else ''} conferido{'s' if n > 1 else ''}"
+                                    f"  ·  {fmt_duracao(r['segundos'])} bipando  ·  "
+                                    f"média {fmt_duracao(r['media'])} por pedido")
+            else:
+                self.lb_dia.setText("Seu dia: nenhum pedido conferido ainda")
+
+        rodar(lambda: produtividade.do_dia_melhor(usuario, hoje()), ok, lambda _m: None)
 
     def _ocupado(self, sim: bool, texto: str = ""):
         self.btn.setEnabled(not sim)
+        self.btn_add.setEnabled(not sim)
+        self.lista_ped.setEnabled(not sim)
         self.numero.setEnabled(not sim)
+        if not sim:
+            self.numero.setFocus()
         self.lb_situacao.setStyleSheet("color:#4b5875; font-size:12pt" if sim else
                                        "color:#a61b1b; font-size:12pt; font-weight:600")
         self.lb_situacao.setText(texto)
 
     def leitura_pedido(self):
-        texto = self.numero.text().strip()
-        if not texto or not self.btn.isEnabled():
+        """Iniciar: os pedidos da lista + o que estiver no campo."""
+        if not self.btn.isEnabled():
             return
-        try:
-            nro = int(texto)
-        except ValueError:
-            aviso(self, f"{ROTULO_NRO[self.config.tipoConferencia]} inválido")
+        texto = self.numero.text().strip()
+        nros = list(self._nros) if self.config.tipoConferencia == 1 else []
+        nros += [n for n in self._numeros(texto) if n not in nros]
+        if not nros:
+            if texto:
+                aviso(self, f"{ROTULO_NRO[self.config.tipoConferencia]} inválido")
+            self.numero.setFocus()
+            return
+        if len(nros) > 1 and self.config.tipoConferencia != 1:
+            aviso(self, "Vários números juntos só na conferência de Pedidos.")
             return
         # Inatividade: igual ao app, 60 min ou mais desde o login/última ação => novo login.
         try:
@@ -493,17 +604,42 @@ class TelaConferencia(QWidget):
         self.config.datalogin = agora().strftime("%Y-%m-%d %H:%M:%S")
         self.config.salvar()
 
-        pedido = Pedido(nro=nro, tipo=self.config.tipoConferencia)
+        self._fila = [Pedido(nro=n, tipo=self.config.tipoConferencia) for n in nros]
+        self._varios = len(nros) > 1
+        self._prontos: list[Pedido] = []
+        self._continuar: dict[int, bool] = {}
+        self._proximo()
+
+    def _proximo(self):
+        """Verifica e inicia o próximo pedido da fila; com todos iniciados, abre a leitura."""
+        if not self._fila:
+            self._ocupado(False)
+            self.config.nrolote = self._prontos[0].nroloteconf
+            self.config.salvar()
+            self.iniciada.emit(list(self._prontos), dict(self._continuar))
+            return
+        pedido = self._fila[0]
         api = WMCApi(self.config)
-        self._ocupado(True, "Validando Conferência…")
+        quem = f"Pedido {pedido.nro}: " if self._varios else ""
+        self._ocupado(True, f"{quem}Validando Conferência…")
         rodar(lambda: api.verificar_conferencia(pedido),
               lambda r: self._verificado(r, pedido), self._erro)
+
+    def _desistir(self, msg: str = ""):
+        """Parou no meio (cancelou ou erro): libera no servidor os pedidos que já tinham sido abertos."""
+        abertos = [p.nroloteconf for p in self._prontos if p.nroloteconf]
+        self._fila, self._prontos = [], []
+        if abertos:
+            api = WMCApi(self.config)
+            rodar(lambda: [api.processar_conferindo("F", n) for n in abertos], lambda _r: None)
+        self._ocupado(False, msg)
 
     def _verificado(self, r: Retorno, pedido: Pedido):
         if r.cod == 13:
             self._ocupado(False)
+            quem = f"Pedido {pedido.nro}: já existe conferência.\n" if self._varios else ""
             caixa = QMessageBox(QMessageBox.Question, "WMC Conferência",
-                                "Deseja Continuar ou Reiniciar a conferência informada?", parent=self)
+                                f"{quem}Deseja Continuar ou Reiniciar a conferência informada?", parent=self)
             b_cont = caixa.addButton("Continuar", QMessageBox.AcceptRole)
             b_rei = caixa.addButton("Reiniciar", QMessageBox.DestructiveRole)
             caixa.addButton("Cancelar", QMessageBox.RejectRole)
@@ -512,16 +648,19 @@ class TelaConferencia(QWidget):
                 self._iniciar(pedido, True)
             elif caixa.clickedButton() is b_rei:
                 self._iniciar(pedido, False)
+            else:
+                self._desistir()
         elif r.cod == 1:
             self._iniciar(pedido, False)
         else:
-            self._ocupado(False, r.msg or "Servidor não respondeu")
+            self._desistir((f"Pedido {pedido.nro}: " if self._varios else "") + (r.msg or "Servidor não respondeu"))
 
     def _iniciar(self, pedido: Pedido, continuar: bool):
         api = WMCApi(self.config)
         self._ocupado(True, "Iniciando conferência…")
 
         def tarefa() -> Retorno:
+            pedido.nroloteconf = 0
             def localizar() -> Retorno:
                 r = api.localizar_nro_conferencia(pedido)
                 if r.cod == 1:
@@ -535,8 +674,7 @@ class TelaConferencia(QWidget):
             if continuar:
                 r = localizar()
                 if r.cod == 1:
-                    api.config.nrolote = pedido.nroloteconf
-                    api.processar_conferindo("T")
+                    api.processar_conferindo("T", pedido.nroloteconf)
                 return r
             r = api.iniciar_conferencia(pedido)
             if r.cod == 13:
@@ -550,15 +688,15 @@ class TelaConferencia(QWidget):
 
     def _iniciado(self, r: Retorno, pedido: Pedido, continuar: bool):
         if r.cod == 1:
-            self._ocupado(False)
-            self.config.nrolote = pedido.nroloteconf
-            self.config.salvar()
-            self.iniciada.emit(pedido, continuar)
+            self._prontos.append(pedido)
+            self._continuar[pedido.nro] = continuar
+            self._fila.pop(0)
+            self._proximo()
         else:
-            self._ocupado(False, r.msg or "Servidor não respondeu")
+            self._desistir((f"Pedido {pedido.nro}: " if self._varios else "") + (r.msg or "Servidor não respondeu"))
 
     def _erro(self, msg):
-        self._ocupado(False, msg)
+        self._desistir(msg)
 
 
 # =====================================================================  Localizar Produtos
@@ -621,8 +759,10 @@ class TelaLeitura(QWidget):
     def __init__(self, config: Config):
         super().__init__()
         self.config = config
-        self.pedido = Pedido()
-        self.produtos: list[dict] = []
+        self.pedido = Pedido()             # pedido da aba aberta (o único, se for um só)
+        self.pedidos: list[Pedido] = []    # vários pedidos juntos (02/12/2026); a ordem é a prioridade
+        self.prods: dict[int, list[dict]] = {}   # produtos de cada pedido (nº do pedido -> lista)
+        self.produtos: list[dict] = []     # produtos da aba aberta
         self.leituras: list[Leitura] = []
         self._itens_leitura: dict[int, QListWidgetItem] = {}
         self._ativa = threading.Event()  # enquanto a tela está aberta os reenvios continuam
@@ -827,6 +967,15 @@ class TelaLeitura(QWidget):
         meio = QHBoxLayout(); meio.setSpacing(8)
         meio.addWidget(cp, 5); meio.addWidget(lado, 4)
 
+        # uma aba por pedido quando são vários juntos (pedido do usuário, 02/12/2026); muda sozinha
+        # para o pedido que recebeu o último bipe
+        self.abas = QTabBar()
+        self.abas.setExpanding(False)
+        self.abas.setDocumentMode(True)
+        f_ = self.abas.font(); f_.setPointSize(11); f_.setBold(True); self.abas.setFont(f_)
+        self.abas.currentChanged.connect(self._trocar_aba)
+        self.abas.hide()
+
         cr, lr = card()
         lr.addWidget(self.lb_msg)
         lr.addLayout(l1)
@@ -844,6 +993,7 @@ class TelaLeitura(QWidget):
         lay.setSpacing(6)
         lay.addLayout(cab)
         lay.addWidget(cd)
+        lay.addWidget(self.abas)
         lay.addLayout(meio, 1)
         lay.addWidget(cr)
 
@@ -876,8 +1026,20 @@ class TelaLeitura(QWidget):
             lista.itemDoubleClicked.connect(lambda it, l=lista: self._menu_produto(l, None, it))
 
     # ------------------------------------------------------------- abrir / fechar
-    def abrir(self, pedido: Pedido, continuar: bool):
+    def abrir(self, pedidos, continuar):
+        """pedidos: um Pedido ou a lista (vários juntos); continuar: bool ou {nº do pedido: bool}."""
+        if isinstance(pedidos, Pedido):
+            pedidos = [pedidos]
+        if not isinstance(continuar, dict):
+            continuar = {p.nro: bool(continuar) for p in pedidos}
+        self.pedidos = list(pedidos)
+        pedido = self.pedidos[0]
         self.pedido = pedido
+        self.prods = {p.nro: [] for p in self.pedidos}
+        self._t_lista: dict[int, float] = {}       # hora (monotonic) do pedido da última lista recebida
+        self._lida_ant: dict[int, dict] = {}       # qtde lida de cada produto na lista anterior
+        self._aprendidos: dict[str, str] = {}      # código de barras -> código do produto (vários pedidos)
+        self._movendo: set[str] = set()            # produtos sendo passados de um pedido para outro
         self._ativa.set()
         self.leituras.clear()
         self._itens_leitura.clear()
@@ -889,19 +1051,34 @@ class TelaLeitura(QWidget):
         self._mostrar_ultima(None)
         self.pesquisa.clear()
         self.lb_msg.clear()
-        self.lb_rot_nro.setText(ROTULO_NRO.get(pedido.tipo, "Nº").upper())
-        self.lb_nro.setText(str(pedido.nro))
-        self.lb_conf.setText(str(pedido.nroloteconf))
+        varios = len(self.pedidos) > 1
+        self.lb_rot_nro.setText("Nº PEDIDOS" if varios else ROTULO_NRO.get(pedido.tipo, "Nº").upper())
+        nros_txt = " + ".join(str(p.nro) for p in self.pedidos)
+        confs_txt = " + ".join(str(p.nroloteconf) for p in self.pedidos)
+        # muitos pedidos (3 ou mais): o topo mostra só a quantidade; a lista inteira fica na dica do mouse
+        # e nas abas (senão a linha passa da largura do notebook)
+        muitos = len(self.pedidos) > 2
+        self.lb_nro.setText(f"{len(self.pedidos)} pedidos" if muitos else nros_txt)
+        self.lb_conf.setText(f"{len(self.pedidos)} conferências" if muitos else confs_txt)
+        self.lb_nro.setToolTip(nros_txt)
+        self.lb_conf.setToolTip(confs_txt)
         self.lb_totais.clear()
-        self._excessos = None        # {codproduto: quanto passou} da última lista recebida
-        self._sons_pendentes = 0     # leituras confirmadas esperando a lista para decidir acerto/erro
+        self._excessos: dict[int, dict] = {}      # {nº pedido: {codproduto: quanto passou}} da última lista
+        self._sons_pendentes: dict[int, int] = {}  # leituras confirmadas esperando a lista (acerto/erro)
+        self.abas.blockSignals(True)
+        while self.abas.count():
+            self.abas.removeTab(0)
+        for p in self.pedidos:
+            self.abas.addTab(f"Pedido {p.nro}")
+        self.abas.setCurrentIndex(0)
+        self.abas.blockSignals(False)
+        self.abas.setVisible(varios)
         self._fora: dict[str, dict] = {}   # leituras recusadas pelo servidor -> tirar do volume
         self._qtde_f1 = None         # quantidade escolhida no F1 para a próxima leitura do leitor
-        self.inicio = inicio_conferencia(pedido.nroloteconf, continuar)
-        pedido.inicio = self.inicio
-        r = produtividade.resumo([h for h in produtividade.do_dia(self.config.usuario, hoje())
-                                  if h.get("nroloteconf") != pedido.nroloteconf])
-        self._hoje_base = (r["pedidos"], r["segundos"])
+        for p in self.pedidos:
+            p.inicio = inicio_conferencia(p.nroloteconf, continuar.get(p.nro, False))
+        self.inicio = min(p.inicio for p in self.pedidos)
+        self._carregar_hoje()
         e_hoje = self.inicio.date() == hoje()
         self.lb_inicio.setText(self.inicio.strftime("%H:%M" if e_hoje else "%d/%m %H:%M"))
         self._atualizar_tempo()
@@ -917,6 +1094,167 @@ class TelaLeitura(QWidget):
 
     def recarregar(self):
         pass  # a tela é preparada em abrir()
+
+    def _carregar_hoje(self):
+        """Base do "Bipando hoje": o dia do conferente SEM os pedidos desta conferência."""
+        lotes = {p.nroloteconf for p in self.pedidos}
+        usuario = self.config.usuario
+        self._hoje_base = (0, 0)
+
+        def ok(res):
+            r = produtividade.resumo([h for h in res[0] if h.get("nroloteconf") not in lotes])
+            self._hoje_base = (r["pedidos"], r["segundos"])
+            self._atualizar_tempo()
+
+        rodar(lambda: produtividade.do_dia_melhor(usuario, hoje()), ok, lambda _m: None)
+
+    def lotes_abertos(self) -> list[int]:
+        return [p.nroloteconf for p in self.pedidos if p.nroloteconf]
+
+    def liberar_no_servidor(self, esperar: bool = False):
+        """Tira a marca "conferindo" de todos os pedidos abertos (sair sem enviar)."""
+        api = WMCApi(self.config)
+        lotes = self.lotes_abertos()
+
+        def tarefa():
+            for n in lotes:
+                api.processar_conferindo("F", n)
+
+        if esperar:
+            tarefa()
+        else:
+            rodar(tarefa, lambda _r: None)
+
+    # ------------------------------------------------------------- vários pedidos (02/12/2026)
+    def _trocar_aba(self, i: int):
+        if 0 <= i < len(self.pedidos):
+            self.pedido = self.pedidos[i]
+            self.produtos = self.prods.get(self.pedido.nro, [])
+            self._preencher_produtos()
+
+    def _mostrar_aba(self, ped: Pedido):
+        if len(self.pedidos) > 1 and ped in self.pedidos and self.pedido is not ped:
+            self.abas.setCurrentIndex(self.pedidos.index(ped))
+
+    def _rotulos_abas(self):
+        for i, ped in enumerate(self.pedidos):
+            itens = self.prods.get(ped.nro, [])
+            falta = sum(1 for p in itens if _cor_qtde(p) in (COR_FALTA, COR_SEM_LEITURA))
+            passou = sum(1 for p in itens if _cor_qtde(p) == COR_PASSOU)
+            curto = len(self.pedidos) > 3   # muitos pedidos: aba compacta para caberem mais
+            if not itens:
+                est, cor = "…", "tx2"
+            elif passou:
+                est, cor = (f"▲{passou}" if curto else f"▲ {passou} passou"), "erro_tx"
+            elif falta:
+                est, cor = (f"falta {falta}" if curto else f"{falta} a conferir"), "aviso_tx"
+            else:
+                est, cor = ("✔" if curto else "✔ completo"), "ok_tx"
+            self.abas.setTabText(i, f" {i + 1}º {ped.nro} · {est} " if curto
+                                 else f"  {i + 1}º · Pedido {ped.nro}  ·  {est}  ")
+            self.abas.setTabToolTip(i, f"Pedido {ped.nro} · conferência {ped.nroloteconf}")
+            self.abas.setTabTextColor(i, QColor(E.cor(cor)))
+
+    def _todos_produtos(self) -> list[dict]:
+        """Produtos de todos os pedidos (cada código uma vez), para achar o produto de um código lido."""
+        vistos, todos = set(), []
+        for ped in self.pedidos or [self.pedido]:
+            for p in self.prods.get(ped.nro, self.produtos if ped is self.pedido else []):
+                cu = str(p.get("codproduto", "")).strip().upper()
+                if cu not in vistos:
+                    vistos.add(cu)
+                    todos.append(p)
+        return todos
+
+    def _pedido_de(self, l: Leitura) -> Pedido:
+        for ped in self.pedidos:
+            if ped.nroloteconf == l.nrolote:
+                return ped
+        return self.pedido
+
+    def _item(self, ped: Pedido, cu: str) -> dict | None:
+        for p in self.prods.get(ped.nro, []):
+            if str(p.get("codproduto", "")).strip().upper() == cu:
+                return p
+        return None
+
+    def _pendente(self, ped: Pedido, cu: str) -> float:
+        """Quantidade já mandada a este pedido que a última lista recebida ainda não mostra."""
+        t = self._t_lista.get(ped.nro, 0.0)
+        tot = 0.0
+        for l in self.leituras:
+            if l.nrolote != ped.nroloteconf or str(l.codproduto).strip().upper() != cu:
+                continue
+            if l.enviado == "E" or l.processado == "E":
+                continue
+            t_ok = getattr(l, "t_ok", None)
+            if t_ok is not None and t_ok < t:
+                continue   # já veio na lista
+            tot += float(l.qtde)
+        return tot
+
+    def _falta(self, ped: Pedido, cu: str) -> float:
+        p = self._item(ped, cu)
+        if p is None:
+            return 0.0
+        return float(p.get("qtde") or 0) - float(p.get("qtdelida") or 0) - self._pendente(ped, cu)
+
+    def _rotear(self, codproduto: str, qtde: float, excluir: Pedido | None = None) -> list[tuple[Pedido, float]]:
+        """Para qual pedido vai a leitura (pedido do usuário, 02/12/2026): sempre o 1º digitado que ainda
+        precisa do produto; completou, vai para o próximo. Quantidade maior que a falta é dividida.
+        Todos completos: vai para o 1º que tem o produto (aparece "passou" lá)."""
+        if len(self.pedidos) <= 1 or qtde <= 0:
+            return [(self.pedidos[0] if self.pedidos else self.pedido, qtde)]
+        cu = str(codproduto).strip().upper()
+        com = [ped for ped in self.pedidos if ped is not excluir and self._item(ped, cu) is not None]
+        if not com:
+            return [(self.pedidos[0], qtde)]   # não é de nenhum: o servidor recusa -> tirar do volume
+        partes, resto = [], qtde
+        for ped in com:
+            f = self._falta(ped, cu)
+            if f <= 1e-9:
+                continue
+            q = min(f, resto)
+            partes.append((ped, q))
+            resto -= q
+            if resto <= 1e-9:
+                break
+        if resto > 1e-9:
+            if partes and partes[0][0] is com[0]:
+                partes[0] = (com[0], partes[0][1] + resto)
+            else:
+                partes.insert(0, (com[0], resto))
+        return partes
+
+    def _enviar_produto(self, codproduto: str, qtde: float, extras: dict | None = None,
+                        excluir: Pedido | None = None):
+        """Lança pelo código do produto no(s) pedido(s) certo(s)."""
+        partes = self._rotear(codproduto, qtde, excluir)
+        for ped, q in partes:
+            l = self._nova_leitura("", str(codproduto), q, pedido=ped)
+            for k, v in (extras or {}).items():
+                setattr(l, k, v)
+            self._enviar(l)
+        if len(partes) > 1:
+            self._msg(f"{codproduto}: " + "  +  ".join(f"{fmt_qtde(q)} no pedido {ped.nro}" for ped, q in partes),
+                      None)
+
+    def _ler_barras(self, barras: str, qtde: float):
+        """Leitura de um código de barras. Se o código é de um produto da lista (aparece na descrição),
+        já vai pelo CÓDIGO DO PRODUTO: o cadastro de códigos de barras da WMC tem erros (cabo CBT003 com 0
+        a mais; óculos OC0073 sem dígito e sem fator de conversão — e esse erro ZERA a quantidade lida).
+        Pedido do usuário em 18/11/2026. Com vários pedidos, o produto vai para o pedido certo."""
+        p = self._produto_do_pedido_por_barras(barras)
+        cod = str(p.get("codproduto", "")) if p else self._aprendidos.get(barras, "")
+        if cod:
+            info = f"{cod} - {p.get('descricao', '')}" if p else ""
+            self._enviar_produto(cod, qtde, {"codigo_original": barras, "via_produto": True, "produto_info": info})
+            return
+        # código desconhecido: vai ao 1º pedido; se o servidor recusar, tenta o próximo
+        alvo = self.pedidos or [self.pedido]
+        l = self._nova_leitura(barras, "", qtde, pedido=alvo[0])
+        l.fila_pedidos = list(alvo[1:])
+        self._enviar(l)
 
     def _carregar_cliente(self, pedido: Pedido):
         """Código, nome e cidade do cliente (só pedidos e com a opção ligada em Configurações)."""
@@ -944,6 +1282,29 @@ class TelaLeitura(QWidget):
                 self.lb_cidade.setText(m[:80])
 
         rodar(lambda: api.dados_etiqueta(pedido), ok, falha)
+        if len(self.pedidos) > 1:
+            self._conferir_clientes()
+
+    def _conferir_clientes(self):
+        """Vários pedidos juntos: avisa se algum é de OUTRO cliente."""
+        api = WMCApi(self.config)
+        pedidos = list(self.pedidos)
+
+        def tarefa():
+            return [(p, api.dados_etiqueta(p)) for p in pedidos]
+
+        def ok(res):
+            if self.pedidos != pedidos:
+                return
+            cods = {}
+            for p, d in res:
+                cods.setdefault(str(d.get("codcliente") or "?"), []).append((p, d))
+            if len(cods) > 1:
+                linhas = [f"Pedido {p.nro}: {d.get('codcliente', '')} - {d.get('cliente', '')}" for p, d in res]
+                som_erro()
+                aviso(self, "ATENÇÃO: os pedidos não são do mesmo cliente!\n\n" + "\n".join(linhas))
+
+        rodar(tarefa, ok, lambda _m: None)
 
     def _atualizar_tempo(self):
         if self.inicio:
@@ -961,8 +1322,7 @@ class TelaLeitura(QWidget):
 
     def voltar(self):
         if confirmar(self, "Confirmação", "Deseja sair sem confirmar a conferência?"):
-            api = WMCApi(self.config)
-            rodar(lambda: api.processar_conferindo("F"), lambda _r: None)
+            self.liberar_no_servidor()
             self.fechar()
             self.sair.emit()
 
@@ -988,7 +1348,7 @@ class TelaLeitura(QWidget):
             self.leitura_produto(None)   # envia direto (quantidade 1, ou a do F1)
 
     def abrir_lupa(self):
-        d = DialogoLocalizarProdutos(self.config, self, self.produtos)
+        d = DialogoLocalizarProdutos(self.config, self, self._todos_produtos())
         if d.exec() and d.codigo:
             self.cod_produto.setText(d.codigo)
             self.cod_produto.setFocus()   # Enter envia
@@ -1004,12 +1364,14 @@ class TelaLeitura(QWidget):
         som_erro()
 
     # ------------------------------------------------------------- leitura
-    def _nova_leitura(self, codbarras: str, codproduto: str, qtde: float, tipo: int | None = None) -> Leitura:
+    def _nova_leitura(self, codbarras: str, codproduto: str, qtde: float, tipo: int | None = None,
+                      pedido: Pedido | None = None) -> Leitura:
+        ped = pedido or self.pedido
         self.config.proxleitura += 1
         self.config.salvar()
-        return Leitura(idleitura=self.config.proxleitura, nrolote=self.pedido.nroloteconf,
-                       nropedido=self.pedido.nro, codbarras=codbarras, codproduto=codproduto,
-                       qtde=qtde, tipo=self.pedido.tipo if tipo is None else tipo)
+        return Leitura(idleitura=self.config.proxleitura, nrolote=ped.nroloteconf,
+                       nropedido=ped.nro, codbarras=codbarras, codproduto=codproduto,
+                       qtde=qtde, tipo=ped.tipo if tipo is None else tipo)
 
     def _ler_qtde(self) -> float:
         try:
@@ -1055,7 +1417,7 @@ class TelaLeitura(QWidget):
         if barras and self._qtde_f1 is not None:
             qtde, self._qtde_f1 = self._qtde_f1, None
             self.cod_barras.clear()
-            self._enviar(self._leitura_barras(barras, qtde))
+            self._ler_barras(barras, qtde)
             (self.cod_produto if self.modo_digitar and self.config.leituraCampoFoco == "P"
              else self.cod_barras).setFocus()
             return
@@ -1063,7 +1425,7 @@ class TelaLeitura(QWidget):
             self.cod_barras.clear()
             if not barras:
                 return
-            self._enviar(self._leitura_barras(barras, 1.0))
+            self._ler_barras(barras, 1.0)
             self.cod_barras.setFocus()
             return
 
@@ -1085,11 +1447,10 @@ class TelaLeitura(QWidget):
             self.cod_barras.clear(); self.qtde.clear()
             if qtde_f1 is not None:
                 self._qtde_f1 = None
-            self._enviar(self._leitura_barras(barras, qtde))
+            self._ler_barras(barras, qtde)
             (self.cod_produto if self.config.leituraCampoFoco == "P" else self.cod_barras).setFocus()
             return
         # Código do produto digitado: confere se existe antes de enviar (LocalizarCodProduto).
-        leitura = self._nova_leitura("", produto, qtde)
         api = WMCApi(self.config)
         self._msg("Localizando produto…")
 
@@ -1098,7 +1459,7 @@ class TelaLeitura(QWidget):
                 if qtde_f1 is not None and self._qtde_f1 == qtde_f1:
                     self._qtde_f1 = None   # quantidade do F1 usada; volta para 1
                 self.cod_produto.clear(); self.qtde.clear(); self.cod_barras.clear()
-                self._enviar(leitura)
+                self._enviar_produto(produto, qtde)
                 self.cod_produto.setFocus()
             else:
                 self._msg(r.msg or "Servidor não respondeu", False)
@@ -1131,7 +1492,10 @@ class TelaLeitura(QWidget):
                     r = tentar(chamada)
                     l.resultadoconf = r.msg
                     if r.cod == 1:
-                        setattr(l, etapa, "C"); break
+                        setattr(l, etapa, "C")
+                        if etapa == "processado":
+                            l.t_ok = time.monotonic()   # a partir daqui a lista do pedido já mostra esta leitura
+                        break
                     if r.cod == 0:
                         setattr(l, etapa, "N")
                         if not ativa.is_set():
@@ -1145,13 +1509,23 @@ class TelaLeitura(QWidget):
 
     def _leitura_concluida(self, l: Leitura):
         self._pintar_leitura(l)
+        ped = self._pedido_de(l)
         repor = getattr(l, "repor", None)
         if repor is not None:   # "Tirar o excesso": o estorno zerou; agora lança a quantidade do pedido
             l.repor = None
+            mover = getattr(l, "mover", 0) or 0
             if l.enviado == "C" and l.processado == "C":
+                if mover > 0 and self._ativa.is_set():
+                    # vários pedidos: o que passou neste pedido vai para o próximo que precisa
+                    if repor > 0:
+                        self._enviar(self._nova_leitura("", str(l.codproduto), repor, pedido=ped))
+                    self._enviar_produto(str(l.codproduto), mover, excluir=ped)
+                    self._msg(f"{l.codproduto}: {fmt_qtde(mover)} passou no pedido {ped.nro} · "
+                              "levado para o próximo pedido", True)
+                    return
                 if repor > 0 and self._ativa.is_set():
                     self._msg(f"{l.codproduto}: excesso tirado, lançando {fmt_qtde(repor)}…", True)
-                    self._enviar(self._nova_leitura("", str(l.codproduto), repor))
+                    self._enviar(self._nova_leitura("", str(l.codproduto), repor, pedido=ped))
                     return
             else:
                 self._msg(f"{l.codproduto}: não foi possível tirar o excesso "
@@ -1161,14 +1535,28 @@ class TelaLeitura(QWidget):
                     self.atualizar_produtos()
                 return
         if l.enviado == "C" and l.processado == "C":
-            self._msg(f"{l.codbarras or l.codproduto}: {l.resultadoconf or 'OK'}", True)
+            quem = f"Pedido {ped.nro} · " if len(self.pedidos) > 1 else ""
+            self._msg(f"{quem}{l.codbarras or l.codproduto}: {l.resultadoconf or 'OK'}", True)
             if l.qtde > 0:
                 # acerto ou erro só depois da lista nova: se o produto passou da quantidade é erro
-                self._sons_pendentes = getattr(self, "_sons_pendentes", 0) + 1
+                self._sons_pendentes[ped.nro] = self._sons_pendentes.get(ped.nro, 0) + 1
                 self._ultima_ok = l
+                self._mostrar_aba(ped)
         elif l.enviado == "N" or l.processado == "N":
             self._msg(f"{l.codbarras or l.codproduto}: não enviada", False)
+        elif getattr(l, "fila_pedidos", None) and "fator" not in (l.resultadoconf or "").lower() \
+                and l.qtde > 0 and self._ativa.is_set():
+            # vários pedidos: o código não entrou neste pedido -> tenta o próximo da ordem
+            prox = l.fila_pedidos[0]
+            nova = self._nova_leitura(l.codbarras, "", l.qtde, pedido=prox)
+            nova.fila_pedidos = l.fila_pedidos[1:]
+            nova.motivo_anterior = l.resultadoconf
+            self._msg(f"{l.codbarras}: não é do pedido {ped.nro} · tentando o pedido {prox.nro}…")
+            self._enviar(nova)
+            return
         else:
+            if getattr(l, "motivo_anterior", "") and "localizad" not in (l.resultadoconf or "").lower():
+                l.resultadoconf = l.motivo_anterior   # recusado em todos: vale o motivo do 1º pedido
             # Leitor que manda EAN-13 iniciado em 0 como UPC-A (12 dígitos, sem o 0) ou o contrário:
             # o servidor não acha. Tenta UMA vez a outra forma do mesmo código antes de dar erro
             # (visto em 18/11/2026: lido 735810177481, cadastrado 0735810177481).
@@ -1198,19 +1586,17 @@ class TelaLeitura(QWidget):
             if l.qtde > 0 and l.codbarras and "localizad" in motivo and self._ativa.is_set():
                 p_ped = self._produto_do_pedido_por_barras(original)
                 if p_ped:
-                    nova = self._nova_leitura("", str(p_ped.get("codproduto", "")), l.qtde)
-                    nova.codigo_original = original
-                    nova.via_produto = True
                     self._msg(f"{original}: código de barras não reconhecido pela WMC · "
                               f"lançado pelo código do produto {p_ped.get('codproduto')}", None)
-                    self._enviar(nova)
+                    self._enviar_produto(str(p_ped.get("codproduto", "")), l.qtde,
+                                         {"codigo_original": original, "via_produto": True})
                     return
                 if not getattr(l, "via_produto", False) and not getattr(l, "pesquisado", False):
                     self._pesquisar_e_lancar(l, original)   # passos 2, 3 e 4
                     return
             self._recusada(l)
         if self._ativa.is_set():
-            self.atualizar_produtos()
+            self._atualizar_pedido(ped)
 
     def _recusada(self, l: Leitura):
         """Leitura recusada de vez: som de erro e, se for entrada, vai para "Tirar do volume"."""
@@ -1227,7 +1613,7 @@ class TelaLeitura(QWidget):
 
     def _pesquisar_e_lancar(self, l: Leitura, original: str):
         l.pesquisado = True
-        no_pedido = {str(p.get("codproduto", "")).strip().upper(): p for p in self.produtos}
+        no_pedido = {str(p.get("codproduto", "")).strip().upper(): p for p in self._todos_produtos()}
         codigos = [original] + [c for c in (_codigo_alternativo(original),) if c]
         api = WMCApi(self.config)
         self._msg(f"{original}: não reconhecido · procurando no cadastro…")
@@ -1247,17 +1633,17 @@ class TelaLeitura(QWidget):
             do_pedido = [cp for cp in achados if cp in no_pedido]
             if len(do_pedido) == 1:
                 cp = do_pedido[0]
-                nova = self._nova_leitura("", str(no_pedido[cp].get("codproduto", cp)), l.qtde)
-                nova.codigo_original = original
-                nova.via_produto = True
-                nova.produto_info = f"{cp} - {no_pedido[cp].get('descricao', '')}"
                 self._msg(f"{original}: achado no cadastro · lançado pelo código do produto {cp}", None)
-                self._enviar(nova)
+                self._enviar_produto(str(no_pedido[cp].get("codproduto", cp)), l.qtde,
+                                     {"codigo_original": original, "via_produto": True,
+                                      "produto_info": f"{cp} - {no_pedido[cp].get('descricao', '')}"})
                 return
             # passo 3: outro formato do código de barras (uma vez só)
             alt = _codigo_alternativo(original) if not getattr(l, "codigo_original", "") else ""
             if alt and alt != l.codbarras:
-                nova = self._nova_leitura(alt, "", l.qtde)
+                alvo = self.pedidos or [self.pedido]
+                nova = self._nova_leitura(alt, "", l.qtde, pedido=alvo[0])
+                nova.fila_pedidos = list(alvo[1:])
                 nova.codigo_original = original
                 nova.pesquisado = True
                 self._msg(f"{original} não localizado · tentando {alt}…")
@@ -1273,27 +1659,13 @@ class TelaLeitura(QWidget):
 
         rodar(buscar, ok, falha)
 
-    def _leitura_barras(self, barras: str, qtde: float) -> Leitura:
-        """Leitura de um código de barras. Se o código é de um produto da lista do pedido (aparece na
-        descrição), já vai pelo CÓDIGO DO PRODUTO: o cadastro de códigos de barras da WMC tem erros
-        (cabo CBT003 com 0 a mais; óculos OC0073 sem dígito e sem fator de conversão — e esse erro
-        ZERA a quantidade lida). Pedido do usuário em 18/11/2026."""
-        p = self._produto_do_pedido_por_barras(barras)
-        if not p:
-            return self._nova_leitura(barras, "", qtde)
-        l = self._nova_leitura("", str(p.get("codproduto", "")), qtde)
-        l.codigo_original = barras
-        l.via_produto = True
-        l.produto_info = f"{p.get('codproduto', '')} - {p.get('descricao', '')}"
-        return l
-
     def _produto_do_pedido_por_barras(self, codigo: str) -> dict | None:
         """Produto da lista do pedido cujo código de barras (no fim da descrição) é o lido, aceitando
         as diferenças de cadastro vistas: 0 na frente e falta do último dígito (verificador)."""
         cod = (codigo or "").strip()
         if not cod.isdigit() or len(cod) < 8:
             return None
-        achados = [p for p in self.produtos
+        achados = [p for p in self._todos_produtos()
                    if any(_barras_iguais(cod, n) for n in re.findall(r"\d{8,14}", str(p.get("descricao", ""))))]
         return achados[0] if len(achados) == 1 else None   # só se for um único produto, sem dúvida
 
@@ -1303,7 +1675,7 @@ class TelaLeitura(QWidget):
         if not codigo:
             return
         cu = codigo.upper()
-        for p in self.produtos:   # o código de barras costuma vir no fim da descrição
+        for p in self._todos_produtos():   # o código de barras costuma vir no fim da descrição
             if str(p.get("codproduto", "")).upper() == cu or cu in str(p.get("descricao", "")).upper():
                 self._mostrar_produto_erro(l, f"{p.get('codproduto', '')} - {p.get('descricao', '')}")
                 return
@@ -1414,12 +1786,12 @@ class TelaLeitura(QWidget):
             if not self._aviso_tirar_excesso(p, exc):
                 return
             lida = float(p.get("qtdelida") or 0)
-            estorno = self._nova_leitura("", cod, -lida, tipo=0)
+            estorno = self._nova_leitura("", cod, -lida, tipo=0, pedido=self.pedido)
             estorno.repor = float(p.get("qtde") or 0)
             self._enviar(estorno)
         elif escolha is acao and float(p.get("qtdelida") or 0) > 0:
             q = float(p.get("qtdelida") or 0)
-            self._enviar(self._nova_leitura("", cod, -q, tipo=0))
+            self._enviar(self._nova_leitura("", cod, -q, tipo=0, pedido=self.pedido))
 
     def _aviso_tirar_excesso(self, p: dict, exc: float) -> bool:
         """Anti erro de bipagem: mostra em destaque quanto tirar do volume. Só segue se a pessoa
@@ -1449,27 +1821,49 @@ class TelaLeitura(QWidget):
 
     # ------------------------------------------------------------- produtos
     def atualizar_produtos(self):
+        for ped in self.pedidos or [self.pedido]:
+            self._atualizar_pedido(ped)
+
+    def _atualizar_pedido(self, pedido: Pedido):
         api = WMCApi(self.config)
-        pedido, ordem = self.pedido, self.ordenar.currentData()
+        ordem = self.ordenar.currentData()
+        t_req = time.monotonic()
+
         def falha(m: str):
             self._msg(m, False)
-            if getattr(self, "_sons_pendentes", 0) > 0:   # sem lista nova: fica o acerto do servidor
-                self._sons_pendentes = 0
+            if self._sons_pendentes.get(pedido.nro, 0) > 0:   # sem lista nova: fica o acerto do servidor
+                self._sons_pendentes[pedido.nro] = 0
                 som_ok(self.config)
 
-        rodar(lambda: api.localizar_ped_prods(pedido, False, False, ordem), self._receber_produtos, falha)
+        rodar(lambda: api.localizar_ped_prods(pedido, False, False, ordem),
+              lambda itens: self._receber_produtos(itens, pedido, t_req), falha)
 
-    def _receber_produtos(self, itens):
-        self.produtos = itens
-        self._preencher_produtos()
+    def _receber_produtos(self, itens, pedido: Pedido | None = None, t_req: float = 0.0):
+        pedido = pedido or self.pedido
+        if pedido not in self.pedidos and self.pedidos:
+            return   # resposta de uma conferência que já foi fechada
+        if t_req and t_req < self._t_lista.get(pedido.nro, 0.0):
+            return   # chegou fora de ordem: já existe lista mais nova
+        self._t_lista[pedido.nro] = t_req
+        self.prods[pedido.nro] = itens
+        varios = len(self.pedidos) > 1
+        if varios:
+            self._aprender_barras(pedido, itens, t_req)
+        if pedido is self.pedido:
+            self.produtos = itens
+            self._preencher_produtos()
+        if varios:
+            self._rotulos_abas()
+        movidos = self._passar_excesso(pedido, itens) if varios else set()
         # Som da leitura confirmada: erro se algum produto passou (ou passou mais) da quantidade.
         novos = {str(p.get("codproduto", "")): _excesso(p) for p in itens}
-        antes = getattr(self, "_excessos", None)
-        self._excessos = novos
-        if getattr(self, "_sons_pendentes", 0) <= 0:
+        antes = self._excessos.get(pedido.nro)
+        self._excessos[pedido.nro] = novos
+        if self._sons_pendentes.get(pedido.nro, 0) <= 0:
             return
-        self._sons_pendentes = 0
+        self._sons_pendentes[pedido.nro] = 0
         passou = [p for p in itens if antes is not None
+                  and str(p.get("codproduto", "")).strip().upper() not in movidos
                   and novos[str(p.get("codproduto", ""))] > antes.get(str(p.get("codproduto", "")), 0) + 1e-9]
         if passou:
             p = passou[0]
@@ -1482,6 +1876,49 @@ class TelaLeitura(QWidget):
                 self._mostrar_ultima(l, passou=True)
         else:
             som_ok(self.config)
+
+    def _aprender_barras(self, pedido: Pedido, itens: list[dict], t_req: float):
+        """Código de barras desconhecido que entrou neste pedido: descobre o produto pela lista (o único
+        cuja quantidade lida subiu) e guarda, para os próximos bipes irem direto ao pedido certo."""
+        atual = {str(p.get("codproduto", "")).strip().upper(): float(p.get("qtdelida") or 0) for p in itens}
+        ant = self._lida_ant.get(pedido.nro)
+        self._lida_ant[pedido.nro] = atual
+        if ant is None:
+            return
+        subiu = [c for c, q in atual.items() if q > ant.get(c, 0) + 1e-9]
+        novas = [l for l in self.leituras if l.nrolote == pedido.nroloteconf and l.codbarras and not l.codproduto
+                 and l.processado == "C" and getattr(l, "t_ok", None) is not None and l.t_ok < t_req
+                 and not getattr(l, "aprendida", False)]
+        for l in novas:
+            l.aprendida = True
+        if len(subiu) == 1 and novas and len({l.codbarras for l in novas}) == 1:
+            self._aprendidos[novas[0].codbarras] = subiu[0]
+            for l in novas:
+                l.codproduto = subiu[0]   # passa a contar como pendente/recebida deste produto
+
+    def _passar_excesso(self, pedido: Pedido, itens: list[dict]) -> set[str]:
+        """Vários pedidos: produto que PASSOU neste pedido enquanto outro pedido ainda precisa dele é
+        levado para o outro (zera, relança a quantidade deste e manda o resto ao próximo). Acontece quando
+        o código de barras ainda não era conhecido. Devolve os produtos movidos (não dão som de erro)."""
+        self._movendo = {c for c in self._movendo if any(abs(self._pendente(o, c)) > 1e-9 for o in self.pedidos)}
+        movidos = set()
+        for p in itens:
+            exc = _excesso(p)
+            cu = str(p.get("codproduto", "")).strip().upper()
+            if exc <= 1e-9 or cu in self._movendo or abs(self._pendente(pedido, cu)) > 1e-9:
+                continue
+            precisa = sum(max(0.0, self._falta(o, cu)) for o in self.pedidos if o is not pedido)
+            if precisa <= 1e-9:
+                continue
+            mover = min(exc, precisa)
+            lida = float(p.get("qtdelida") or 0)
+            self._movendo.add(cu)
+            movidos.add(cu)
+            estorno = self._nova_leitura("", str(p.get("codproduto", "")), -lida, tipo=0, pedido=pedido)
+            estorno.repor = lida - mover
+            estorno.mover = mover
+            self._enviar(estorno)
+        return movidos
 
     def _preencher_produtos(self):
         filtro = self.pesquisa.text().strip().upper()
@@ -1522,31 +1959,48 @@ class TelaLeitura(QWidget):
 
     # ------------------------------------------------------------- finalizar
     def continuar(self):
-        if not self.leituras and not any(float(p.get("qtdelida") or 0) > 0 for p in self.produtos):
+        pedidos = self.pedidos or [self.pedido]
+        varios = len(pedidos) > 1
+        todos = []
+        for ped in pedidos:
+            for p in self.prods.get(ped.nro, []):
+                if varios:   # no resumo, cada produto diz de qual pedido é
+                    p = dict(p, descricao=f"[Pedido {ped.nro}]  {p.get('descricao', '')}")
+                todos.append(p)
+        if not self.leituras and not any(float(p.get("qtdelida") or 0) > 0 for p in todos):
             aviso(self, "Nenhuma leitura foi efetuada")
             return
         if any(l.enviado == "N" or l.processado == "N" for l in self.leituras):
             aviso(self, "Verifique as leituras que não foram enviadas")
             return
-        if not DialogoResumo(self.produtos, list(getattr(self, "_fora", {}).values()), self).exec():
+        if not DialogoResumo(todos, list(getattr(self, "_fora", {}).values()), self).exec():
             return   # voltou para corrigir
         api = WMCApi(self.config)
         self.btn_continuar.setEnabled(False)
         self._msg("Processando conferência…")
 
-        def fim(r: Retorno):
+        def tarefa():
+            r = Retorno(False, "")
+            for ped in pedidos:
+                r = api.processar_conferencia(ped)
+                if r.cod != 1:
+                    return ped, r
+            return None, r
+
+        def fim(res):
+            ped, r = res
             self.btn_continuar.setEnabled(True)
-            if r.cod == 1:
+            if ped is None:
                 self._msg("")
                 self.resultado.emit(self.ordenar.currentData())
             else:
-                self._msg(r.msg or "Servidor não respondeu", False)
+                self._msg((f"Pedido {ped.nro}: " if varios else "") + (r.msg or "Servidor não respondeu"), False)
 
         def erro(m):
             self.btn_continuar.setEnabled(True)
             self._msg(m, False)
 
-        rodar(lambda: api.processar_conferencia(self.pedido), fim, erro)
+        rodar(tarefa, fim, erro)
 
 
 # =====================================================================  Resultado
@@ -1558,6 +2012,8 @@ class TelaResultado(QWidget):
         super().__init__()
         self.config = config
         self.pedido = Pedido()
+        self.pedidos: list[Pedido] = []
+        self._sit: dict[int, str] = {}
         self.ordem = "D"
         self._ativa = False
         self.lb_nro = QLabel()
@@ -1598,24 +2054,34 @@ class TelaResultado(QWidget):
             sc.activated.connect(acao)
         self._finalizando = False
 
-    def abrir(self, pedido: Pedido, ordem: str):
+    def abrir(self, pedidos, ordem: str):
+        if isinstance(pedidos, Pedido):
+            pedidos = [pedidos]
+        self.pedidos = list(pedidos)
+        pedido = self.pedidos[0]
         self.pedido, self.ordem = pedido, ordem
         self._ativa = True
         self._finalizando = False
+        self._sit: dict[int, str] = {}
         # foco nesta tela para o Enter/Esc funcionarem (depois de ela aparecer na pilha)
         QTimer.singleShot(0, self.btn_continuar.setFocus)
-        self.lb_nro.setText(f"{ROTULO_NRO.get(pedido.tipo, 'Nº')}: {pedido.nro}")
-        self.lb_conf.setText(f"Nº Conferência: {pedido.nroloteconf}")
+        varios = len(self.pedidos) > 1
+        rot = "Nº Pedidos" if varios else ROTULO_NRO.get(pedido.tipo, "Nº")
+        self.lb_nro.setText(f"{rot}: " + " + ".join(str(p.nro) for p in self.pedidos))
+        self.lb_conf.setText("Nº Conferência: " + " + ".join(str(p.nroloteconf) for p in self.pedidos))
         self.lb_sit.setText("Situação: Atualizando")
-        self._inicio = getattr(pedido, "inicio", None)
+        inicios = [getattr(p, "inicio", None) for p in self.pedidos]
+        self._inicio = min(inicios) if all(inicios) else None
         self.lb_tempo.setVisible(self._inicio is not None)
         self._atualizar_tempo()
         if self._inicio is not None:
             self._timer_tempo.start(1000)
         self.lista.clear()
+        self._itens = []
         self._consultar_situacao()
         api = WMCApi(self.config)
-        rodar(lambda: api.localizar_ped_prods(pedido, True, True, ordem), self._mostrar,
+        pedidos = list(self.pedidos)
+        rodar(lambda: [(p, api.localizar_ped_prods(p, True, True, ordem)) for p in pedidos], self._mostrar,
               lambda m: self.lb_sit.setText(f"Situação: {m}"))
 
     def recarregar(self):
@@ -1625,29 +2091,49 @@ class TelaResultado(QWidget):
         if not self._ativa:
             return
         api = WMCApi(self.config)
-        pedido = self.pedido
+        faltam = [p for p in self.pedidos if p.nro not in self._sit]
 
-        def fim(r: Retorno):
+        def tarefa():
+            return [(p, api.verificar_situacao_conf(p)) for p in faltam]
+
+        def fim(res):
             if not self._ativa:
                 return
-            if r.cod == 0:  # ainda processando: consulta de novo em 1 s
-                self.timer.start(1000)
-                return
-            if r.cod == 1:
-                txt = {"F": "Conferido", "P": "Parcial", "A": "Não Conferido"}.get(r.msg.strip(), "Atualizando")
+            for p, r in res:
+                if r.cod == 0:   # ainda processando: consulta de novo em 1 s
+                    continue
+                if r.cod == 1:
+                    self._sit[p.nro] = {"F": "Conferido", "P": "Parcial",
+                                        "A": "Não Conferido"}.get(r.msg.strip(), "Atualizando")
+                else:
+                    self._sit[p.nro] = r.msg or "Servidor não respondeu"
+            if len(self.pedidos) == 1:
+                txt = self._sit.get(self.pedido.nro, "Atualizando")
             else:
-                txt = r.msg or "Servidor não respondeu"
+                txt = "  ·  ".join(f"{p.nro} {self._sit.get(p.nro, 'Atualizando')}" for p in self.pedidos)
             self.lb_sit.setText(f"Situação: {txt}")
+            if any(p.nro not in self._sit for p in self.pedidos):
+                self.timer.start(1000)
 
-        rodar(lambda: api.verificar_situacao_conf(pedido), fim,
-              lambda m: self._ativa and self.timer.start(1000))
+        rodar(tarefa, fim, lambda m: self._ativa and self.timer.start(1000))
 
     def aplicar_tema(self):
         self._mostrar(getattr(self, "_itens", []))
 
-    def _mostrar(self, itens):
-        self._itens = itens
+    def _mostrar(self, grupos):
+        """grupos: [(Pedido, itens), ...] — um bloco por pedido quando são vários."""
+        self._itens = grupos
         self.lista.clear()
+        for ped, itens in grupos:
+            if len(grupos) > 1:
+                cab = QListWidgetItem(f"PEDIDO {ped.nro}")
+                cab.setForeground(QBrush(QColor(E.cor("tx"))))
+                f = cab.font(); f.setBold(True); f.setPointSize(13); cab.setFont(f)
+                cab.setFlags(Qt.NoItemFlags)
+                self.lista.addItem(cab)
+            self._mostrar_itens(itens)
+
+    def _mostrar_itens(self, itens):
         conferidos = sum(1 for p in itens if str(p.get("conferido")) == "T")
         divergentes = len(itens) - conferidos
         anterior = None
@@ -1699,21 +2185,25 @@ class TelaResultado(QWidget):
         self._atualizar_tempo()        # congela o tempo total na tela
         self._parar()
         if self._inicio is not None:
-            esquecer_inicio(self.pedido.nroloteconf)
-            # aba "Meu Dia": pedidos e tempo do conferente (pedido do usuário, 25/11/2026)
-            itens = getattr(self, "_itens", []) or []
-            produtividade.registrar(
-                self.config.usuario, self.pedido.nro, self.pedido.tipo, self.pedido.nroloteconf,
-                self._inicio, agora(), self.lb_sit.text().replace("Situação:", "").strip(),
-                getattr(self.pedido, "nome_cliente", ""), len(itens),
-                sum(float(p.get("qtdelida") or 0) for p in itens))
+            # aba "Meu Dia" (histórico deste PC, reserva quando não há acesso ao banco)
+            grupos = dict((p.nro, it) for p, it in (getattr(self, "_itens", []) or []))
+            cliente = getattr(self.pedido, "nome_cliente", "")
+            for ped in self.pedidos:
+                esquecer_inicio(ped.nroloteconf)
+                itens = grupos.get(ped.nro, [])
+                produtividade.registrar(
+                    self.config.usuario, ped.nro, ped.tipo, ped.nroloteconf,
+                    getattr(ped, "inicio", None) or self._inicio, agora(), self._sit.get(ped.nro, ""),
+                    cliente, len(itens), sum(float(p.get("qtdelida") or 0) for p in itens))
         api = WMCApi(self.config)
-        rodar(lambda: api.processar_conferindo("F"), lambda _r: None)
+        lotes = [p.nroloteconf for p in self.pedidos]
+        rodar(lambda: [api.processar_conferindo("F", n) for n in lotes], lambda _r: None)
         self.config.nrolote = self.pedido.nroloteconf
         self.config.salvar()
-        # Etiqueta própria da Freedom: uma por volume (Nº do pedido + Volume X / N)
+        # Etiqueta própria da Freedom: uma por volume (Nº do pedido + Volume X / N). Vários pedidos:
+        # uma etiqueta só, com os outros números em "Pedidos que vão junto" (pedido do usuário, 02/12/2026)
         from .etiqueta_pedido import DialogoEtiquetas
         DialogoEtiquetas(self.config, ROTULO_NRO.get(self.pedido.tipo, "Nº Pedido"),
                          self.pedido.nro, self, tipo=self.pedido.tipo,
-                         finalizada_em=agora()).exec()
+                         finalizada_em=agora(), juntos=[str(p.nro) for p in self.pedidos[1:]]).exec()
         self.finalizada.emit()
