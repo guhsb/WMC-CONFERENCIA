@@ -99,6 +99,14 @@ if ($wmc -and ($wmc.connect -or $wmc.exe -like '*\ConnectLauncher.exe')) {
         $wmc = $null
     }
 }
+if ($wmc -and $wmc.exe -like 'C:\Users\*') {
+    # o usuário do quiosque não enxerga a pasta de outro usuário: o atalho daria "atalho inválido"
+    Write-Host "  Aviso: o WMC escolhido fica na pasta de um usuario ($($wmc.exe)); o quiosque nao enxerga essa pasta." -ForegroundColor Yellow
+    Write-Host "  Escolha a conexao TSplus (.connect) ou instale o WMC em C:\Program Files. Seguindo sem o WMC." -ForegroundColor Yellow
+    $wmc = $null
+}
+# apaga o atalho de uma instalação anterior (se o WMC não for configurado agora, não fica um atalho quebrado)
+Remove-Item (Join-Path $menu 'WMC.lnk') -Force -ErrorAction SilentlyContinue
 if ($wmc) {
     Criar-Atalho (Join-Path $menu 'WMC.lnk') $wmc.exe $wmc.args $wmc.dir
     $permitidos += $wmc.exe

@@ -236,8 +236,8 @@ class TelaLeituraInventario(QWidget):
         self.qtde = QLineEdit(); self.qtde.setPlaceholderText("Quantidade (vazio = 1)")
         # aceita fração (usuário, 16/12/2026): o servidor grava como está (0,67 CX = 4 de uma caixa de 6),
         # sem converter unidade; vírgula vira ponto em api_inventario._qtde (com vírgula o servidor dá erro)
-        v = QDoubleValidator(-999999, 999999, 3, self); v.setNotation(QDoubleValidator.StandardNotation)
-        self.qtde.setValidator(v)
+        # vírgula OU ponto (16/12/2026: o validador de número seguia o Windows pt-BR e recusava "0.1")
+        self.qtde.setValidator(QRegularExpressionValidator(QRegularExpression(r"-?[0-9]{0,6}([.,][0-9]{0,3})?"), self))
         for w in (self.cod_produto, self.qtde):
             f = w.font(); f.setPointSize(12); w.setFont(f); w.setMinimumHeight(32)
         l1 = QHBoxLayout(); l1.addWidget(self.cod_barras, 1); l1.addWidget(self.btn_enviar)

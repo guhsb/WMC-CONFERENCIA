@@ -45,6 +45,12 @@ ATUALIZAR
 - WMC Conferência: coloque o .exe novo nesta pasta e rode INSTALAR.bat de novo
   (com o usuário administrador).
 
+ALGUM PROGRAMA NÃO ABRE NO QUIOSQUE
+- Tente abrir o programa no quiosque. Depois saia (Ctrl+Alt+Del > Sair),
+  entre com o usuário administrador e rode DIAGNOSTICO.bat. Ele gera um
+  arquivo diagnostico_<PC>_<data>.txt nesta pasta com os programas que o
+  quiosque bloqueou. Mande esse arquivo.
+
 DESFAZER
 - Entre com o usuário administrador e rode DESFAZER.bat. Reinicie o PC.
 

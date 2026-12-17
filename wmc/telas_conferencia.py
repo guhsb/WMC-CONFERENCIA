@@ -846,8 +846,8 @@ class TelaLeitura(QWidget):
         self.btn_lupa.setToolTip("Localizar Produtos")
         self.qtde = QLineEdit()
         self.qtde.setPlaceholderText("Quantidade")
-        v = QDoubleValidator(-999999, 999999, 3, self); v.setNotation(QDoubleValidator.StandardNotation)
-        self.qtde.setValidator(v)
+        # vírgula OU ponto (16/12/2026: o validador de número seguia o Windows pt-BR e recusava "0.1")
+        self.qtde.setValidator(QRegularExpressionValidator(QRegularExpression(r"-?[0-9]{0,6}([.,][0-9]{0,3})?"), self))
         for w in (self.cod_produto, self.qtde):
             f = w.font(); f.setPointSize(12); w.setFont(f); w.setMinimumHeight(32)
         self.lb_msg = QLabel()
